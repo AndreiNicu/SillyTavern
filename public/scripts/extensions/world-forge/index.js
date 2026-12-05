@@ -544,7 +544,7 @@ const SCENE_ABSENCE_GRACE = 3;
 
 /** @typedef {{name: string, role: 'user'|'character'|'npc', health?: string, condition?: string, clothing?: string, mood?: string, lastLocation?: string, missesScans?: number}} ScenePerson */
 /** @typedef {{name: string, days: number, note?: string}} BodyCyclePhase */
-/** @typedef {{id: string, name: string, label: string, startDay: number, phases: BodyCyclePhase[], suspended: boolean}} BodyCycle */
+/** @typedef {{id: string, name: string, aliases?: string[], label: string, startDay: number, phases: BodyCyclePhase[], suspended: boolean}} BodyCycle */
 /** @typedef {{location: string, time: string, day: number, dayLimit: number, openEnded: boolean, weekdayStart: number, month: string, startMonth: number, startYear: number, endMonth: number, endYear: number, present: ScenePerson[], director: string, inject: boolean, injectPosition: number, injectDepth: number, injectRole: number, injectInterval: number, cycles: BodyCycle[]}} SceneData */
 
 // Weekday names, indexed to match the day-of-week anchor (weekdayStart). The
@@ -696,6 +696,13 @@ function getSceneData() {
         c.id = String(c.id || '').trim();
         c.name = String(c.name || '').trim();
         c.label = String(c.label || '').trim() || 'cycle';
+        // Manifest aliases from the slug → name join (resolveBodyCycleNames).
+        // Left undefined when the join has not run yet, so it can be retried.
+        if (c.aliases !== undefined) {
+            c.aliases = (Array.isArray(c.aliases) ? c.aliases : [])
+                .map(a => String(a || '').trim())
+                .filter(Boolean);
+        }
         const length = c.phases.reduce((n, ph) => n + ph.days, 0);
         let startDay = Math.round(Number(c.startDay));
         if (!Number.isFinite(startDay) || startDay < 1) startDay = 1;
@@ -778,16 +785,41 @@ function cyclePhaseFor(cycle, cycleDay) {
 }
 
 /**
+ * The seeded cycle belonging to a roster person, or null. The carrier is keyed
+ * by stable slug id while the roster is keyed by whatever name the scan reported,
+ * so match in two passes (contracts/BODY_CYCLES.md §3.4):
+ *  1. exact — the person's name is the cycle's manifest display name or one of
+ *     its manifest aliases (case-insensitive), or slugs to the cycle's id. This
+ *     is the join the memory channel uses (npc-memory `resolveNameToId`).
+ *  2. tolerant — first-word match (`sameCharacter`) against the name or an
+ *     alias, so "Anna" still finds "Anna Larsson".
+ * Exact wins across every cycle before any tolerant match is tried, so a short
+ * name cannot steal another character's cycle.
+ * @param {SceneData} scene
+ * @param {string} name
+ * @returns {BodyCycle|null}
+ */
+function findCycleForPerson(scene, name) {
+    const who = String(name || '').trim();
+    if (!who) return null;
+    const cycles = scene.cycles || [];
+    const lower = who.toLowerCase();
+    const slug = slugifyName(who);
+    const namesOf = c => [c.name, ...(c.aliases || [])].filter(Boolean);
+    return cycles.find(c => (slug && c.id === slug)
+            || namesOf(c).some(n => String(n).trim().toLowerCase() === lower))
+        || cycles.find(c => namesOf(c).some(n => sameCharacter(n, who)))
+        || null;
+}
+
+/**
  * The cycle line for a person in the scene, or '' when they have none active.
- * Matched by display name, the same way the roster is keyed.
  * @param {SceneData} scene
  * @param {string} name
  * @returns {string}
  */
 function cycleNoteForPerson(scene, name) {
-    const who = String(name || '').trim();
-    if (!who) return '';
-    const cycle = (scene.cycles || []).find(c => sameCharacter(c.name, who));
+    const cycle = findCycleForPerson(scene, name);
     if (!cycle) return '';
     const cycleDay = cycleDayForDay(scene, cycle);
     if (!cycleDay) return '';
@@ -879,6 +911,19 @@ function sameCharacter(a, b) {
     if (x === y) return true;
     const [shorter, longer] = x.length <= y.length ? [x, y] : [y, x];
     return longer.startsWith(`${shorter} `) || longer.startsWith(`${shorter}'`);
+}
+
+/**
+ * Stable id slug of a name — MEMORY_CONTRACT §4: lowercase, non-alphanumerics →
+ * `_`, collapsed, trimmed (`Anna Larsson` → `anna_larsson`). Same rule as
+ * npc-memory's `slugify`, kept local so this extension works without it.
+ */
+function slugifyName(name) {
+    return String(name ?? '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/_+/g, '_')
+        .replace(/^_|_$/g, '');
 }
 
 /** Group member characters of the currently selected group (solo chat = []). */
@@ -1195,8 +1240,11 @@ async function maybeSeedCalendarFromWorld() {
 // note per phase. A brand-new chat seeds its cycle definitions from it; the phase
 // itself is then DERIVED from the day counter on every block build, exactly as
 // the weekday and anchored month are. Graceful enhancement: worlds without the
-// block keep behaving as before. See contracts/BODY_CYCLES.md (draft, v0).
+// block keep behaving as before. See contracts/BODY_CYCLES.md (schema 1;
+// World-Forge emits it since 2026-12-05, Compiler Step 7.10).
 const BODY_CYCLES_MARKER = '[[BODY_CYCLES]]';
+// Highest carrier schema this consumer implements (contracts/BODY_CYCLES.md).
+const BODY_CYCLES_SCHEMA = 1;
 
 /**
  * Validate/normalise a [[BODY_CYCLES]] payload (contracts/BODY_CYCLES.md §3).
@@ -1236,8 +1284,9 @@ function normalizeBodyCycles(payload) {
             id,
             // Display name for roster matching. The carrier is keyed by stable slug
             // (MEMORY_CONTRACT.md §4) while the scene roster is keyed by name, so
-            // the slug is de-slugged as a starting point; a future manifest join
-            // can resolve it properly (contracts/BODY_CYCLES.md §3.2).
+            // the slug is de-slugged as a starting point; resolveBodyCycleNames
+            // then replaces it with the manifest display name and aliases
+            // (contracts/BODY_CYCLES.md §3.4).
             name: String(c.name || '').trim() || id.replace(/_/g, ' ').replace(/\b\w/g, m => m.toUpperCase()),
             label: String(c.label || '').trim() || 'cycle',
             startDay,
@@ -1271,6 +1320,12 @@ async function readWorldBodyCycles() {
         log('body cycles: entry found but payload was unparseable');
         return [];
     }
+    const schema = Number(payload.schema) || 1;
+    if (schema > BODY_CYCLES_SCHEMA) {
+        // Forward-compatible (§5.1): read the schema-1 fields, ignore the rest.
+        // §5.2 lists what that costs; producers emit schema 1 until v2 lands here.
+        log(`body cycles: payload schema ${schema} > supported ${BODY_CYCLES_SCHEMA}; reading schema-1 fields only`);
+    }
     return normalizeBodyCycles(payload);
 }
 
@@ -1284,21 +1339,66 @@ async function readWorldBodyCycles() {
  * run again as days pass.
  */
 async function maybeSeedBodyCyclesFromWorld() {
-    if (!getCurrentChatId()) return;
+    const chatId = getCurrentChatId();
+    if (!chatId) return;
     const scene = getSceneData();
-    if ((scene.cycles || []).length) return;
+    if ((scene.cycles || []).length) {
+        // Already seeded. Chats seeded before the manifest join existed carry a
+        // de-slugged guess and no aliases; give them the join once.
+        if (scene.cycles.some(c => c.aliases === undefined) && await resolveBodyCycleNames(scene.cycles)) {
+            if (getCurrentChatId() !== chatId) return;
+            saveSceneData();
+            if (sceneOpen) renderScene();
+            updateSceneExtensionPrompt();
+        }
+        return;
+    }
 
     const cycles = await readWorldBodyCycles();
     if (!cycles.length) return;
+    await resolveBodyCycleNames(cycles);
     // The chat may have changed (or the user may have started editing) while the
     // world info was loading; only seed if it is still pristine.
-    if ((getSceneData().cycles || []).length) return;
+    if (getCurrentChatId() !== chatId || (getSceneData().cycles || []).length) return;
 
     scene.cycles = cycles;
     log(`seeded ${cycles.length} body cycle(s) from world [[BODY_CYCLES]] block`);
     saveSceneData();
     if (sceneOpen) renderScene();
     updateSceneExtensionPrompt();
+}
+
+/**
+ * Join cycle slug ids to the world's cast (contracts/BODY_CYCLES.md §3.4): a
+ * cycle whose id matches an [[NPC_MANIFEST]] npc takes that npc's display name
+ * and aliases, so the roster (keyed by name) finds it however the scan names
+ * the character. The producer guarantees the match (Compiler Step 7.10c); a
+ * cycle that matches nobody keeps its de-slugged name — shown, not an error
+ * (§5.1). Only cycles not yet joined (`aliases === undefined`) are touched.
+ * With no manifest readable at all nothing is marked, so a later load retries.
+ * @param {BodyCycle[]} cycles mutated in place
+ * @returns {Promise<boolean>} true when any cycle changed
+ */
+async function resolveBodyCycleNames(cycles) {
+    const pending = (cycles || []).filter(c => c && c.aliases === undefined);
+    if (!pending.length) return false;
+    const records = await readWorldNpcRecords();
+    if (!records.length) {
+        log('body cycles: no [[NPC_MANIFEST]] cast found; matching the roster by de-slugged id');
+        return false;
+    }
+    const byId = new Map(records.map(r => [r.id, r]));
+    for (const c of pending) {
+        const rec = byId.get(c.id);
+        if (rec) {
+            if (rec.displayName) c.name = rec.displayName;
+            c.aliases = rec.aliases.slice();
+        } else {
+            c.aliases = [];
+            warn(`body cycles: "${c.id}" matches no [[NPC_MANIFEST]] npc; matching the roster by "${c.name}"`);
+        }
+    }
+    return true;
 }
 
 // ------------------------------- dice oracle --------------------------------
@@ -1539,18 +1639,38 @@ async function readWorldDiceTables() {
  * single-book read when npc-memory isn't installed.
  */
 async function readWorldNpcRoster() {
+    const names = (await readWorldNpcRecords())
+        .map(r => r.displayName)
+        .filter(Boolean);
+    return [...new Set(names)].sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * The world's cast as manifest records — `{id, displayName, aliases}` keyed by
+ * the stable slug id (MEMORY_CONTRACT §4). Shared by the dice cast picker
+ * (display names) and the body-cycles seed (slug id → roster name join,
+ * contracts/BODY_CYCLES.md §3.4). Empty when the world ships no manifest.
+ * Never throws.
+ * @returns {Promise<{id: string, displayName: string, aliases: string[]}[]>}
+ */
+async function readWorldNpcRecords() {
+    const clean = r => ({
+        id: String(r?.id || '').trim(),
+        displayName: typeof r?.displayName === 'string' ? r.displayName.trim() : '',
+        aliases: (Array.isArray(r?.aliases) ? r.aliases : [])
+            .map(a => String(a || '').trim())
+            .filter(Boolean),
+    });
     // Preferred: the npc-memory index (multi-book + group-member aware).
     try {
         const { loadIndex } = await import('../npc-memory/manifest-reader.js');
         const index = await loadIndex();
-        const names = [...(index?.byId?.values?.() ?? [])]
-            .map(r => (r && typeof r.displayName === 'string' ? r.displayName.trim() : ''))
-            .filter(Boolean);
-        if (names.length) return [...new Set(names)].sort((a, b) => a.localeCompare(b));
+        const records = [...(index?.byId?.values?.() ?? [])].map(clean).filter(r => r.id);
+        if (records.length) return records;
         // npc-memory present but saw no manifest NPCs — fall through to the local
         // read (covers a world-forge-only install path or an odd load order).
     } catch (e) {
-        log('dice: npc-memory manifest reader unavailable; using local roster read', e);
+        log('npc-memory manifest reader unavailable; using local roster read', e);
     }
     // Fallback: self-contained read. Handles the common single-card case; a group
     // chat may still miss other members' books (that's what the preferred path is for).
@@ -1558,20 +1678,28 @@ async function readWorldNpcRoster() {
     try {
         entries = await getSortedEntries();
     } catch (e) {
-        warn('dice: could not read world info for the NPC roster', e);
+        warn('could not read world info for the NPC roster', e);
         return [];
     }
-    const names = new Set();
+    /** @type {Map<string, {id: string, displayName: string, aliases: string[]}>} */
+    const byId = new Map();
     for (const entry of (Array.isArray(entries) ? entries : [])) {
+        // No `!disable` filter: the manifest carrier is emitted disable:true.
         if (!entry || !String(entry.comment || '').includes(NPC_MANIFEST_MARKER)) continue;
         const payload = extractJsonObject(String(entry.content || ''));
         const npcs = payload && Array.isArray(payload.npcs) ? payload.npcs : [];
         for (const npc of npcs) {
-            const name = npc && typeof npc.displayName === 'string' ? npc.displayName.trim() : '';
-            if (name) names.add(name);
+            const rec = clean(npc);
+            // Same id fallback as npc-memory's reader: slug of the display name.
+            if (!rec.id) rec.id = slugifyName(rec.displayName);
+            if (!rec.id) continue;
+            const prev = byId.get(rec.id);
+            if (!prev) { byId.set(rec.id, rec); continue; }
+            if (rec.displayName) prev.displayName = rec.displayName;
+            for (const a of rec.aliases) if (!prev.aliases.includes(a)) prev.aliases.push(a);
         }
     }
-    return [...names].sort((a, b) => a.localeCompare(b));
+    return [...byId.values()];
 }
 
 /**
@@ -3505,7 +3633,7 @@ function renderPresent() {
             // "Injury / soreness" condition field above, which is already
             // injected. The contract deliberately does not model pregnancy as a
             // state of its own yet.
-            const cycle = (scene.cycles || []).find(c => sameCharacter(c.name, person.name));
+            const cycle = findCycleForPerson(scene, person.name);
             if (cycle) {
                 const $row = $('<div class="wf_scene_cycle"></div>');
                 const $state = $('<div class="wf_scene_cycle_state"></div>');

@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "_comment": "Sample [[BODY_CYCLES]] payload for the Scene Tracker (contracts/BODY_CYCLES.md, schema 1). World-Forge emits this itself (Compiler Step 7.10) for the characters you opt in; hand-author it only for older worlds. Paste the JSON (without this _comment) into the CONTENT of one World-level World Info entry whose COMMENT contains the literal token [[BODY_CYCLES]]. Keep the entry ENABLED (disable:false) but INERT (no keys, not constant) so it never injects itself. Each id is the MEMORY_CONTRACT slug of the character's canonical name and should match an npc id in the world's [[NPC_MANIFEST]]; the tracker uses that to find the character in the roster under any of their aliases. startDay is the cycle day the character is on at story Day 1. The phase is derived from the Scene Tracker's Day counter, so set a Day (or ship a [[WORLD_CALENDAR]]) or nothing is injected. Seeded once, into a chat with no cycles yet.",
+  "cycles": [
+    {
+      "id": "anna_larsson",
+      "label": "cycle",
+      "startDay": 17,
+      "phases": [
+        { "name": "menstrual", "days": 5, "note": "Cramping the first two days; short-tempered and does not explain why." },
+        { "name": "follicular", "days": 8, "note": "Energy returns; the most sociable stretch of her month." },
+        { "name": "ovulation", "days": 3, "note": "Appetite up and she knows it; more direct about what she wants." },
+        { "name": "luteal", "days": 12, "note": "Sore, tired, wants contact without performance." }
+      ]
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # RPG Stats Contract — `[[RPG_STATS]]`
 
-**Status:** Draft · **Version:** 0 · **Last updated:** 2026-11-09
+**Status:** Draft · **Version:** 0 · **Last updated:** 2026-11-12
 
 > **Shared contract — canonical source of truth:**
 > [`AndreiNicu/World-Forge`](https://github.com/AndreiNicu/World-Forge) → `contracts/RPG_STATS.md`.
@@ -623,6 +623,13 @@ through an explicit HUD trade action. A **wandering** instance is present by
 construction for as long as it exists. A trade attempted away from the vendor
 fails (`OUTCOME_AUTHORITY.md` §4.1a): Sal can't be sold to from across the map.
 
+Whatever the signal, a trade **commits only through the trade action**. A trade
+offered in prose ("I offer him my Glock and 200 bucks") brings that action up
+with the offer filled in, and nothing changes hands until the player confirms
+it there (`RESOLUTION.md` §2.8). Prices don't move in prose: an offer below the
+price opens the trade action short of it, and the model is told the price
+stands. Haggling is deferred (§7).
+
 ### 3.11 Item copies and their state
 
 Stateful items (§3.3) are tracked **per copy**. The catalog `id` says *what* an
@@ -657,6 +664,14 @@ item is; the copy says *which one*.
 - **Non-default starting state needs a reason in `buildNote`.** An empty gun or a
   worn blade at the opening moment is an authored decision, like `current < max`
   on a resource.
+- **The weapon in hand is fork state.** A sheet can have a weapon in each of
+  several slots, and "I fire" has to spend rounds from one of them. The
+  consumer keeps, per party sheet, the slot key of the weapon currently in
+  hand, or none. It is set when the player readies a weapon
+  (`RESOLUTION.md` §2.7) and cleared when that slot empties. It starts as
+  none and is never authored: with nothing in hand, the consumer uses the only
+  equipped weapon that fits the action, if there is exactly one. Like stance,
+  it lives beside the campaign state and is not a commit.
 
 ### 3.12 `scavenge[]` — searching the world
 
@@ -673,22 +688,53 @@ to invent one.
 | `loot` | array | yes | Loot lines as in §3.5 (`item`, `chance`, `qty`, `loaded`, `durability`, ranges allowed), plus **vendor lines**: `{ "vendor": vendorId, "chance": 0–1 }`, naming a `wandering` vendor the search can turn up. |
 | `depletes` | bool | no | Default `true`: a place searched once stays searched (below). |
 | `check` | check object | no | As in `system.refill` (§3.2): `full` rolls the table as authored, `half` halves every line's `chance`, `none` finds nothing and still spends the time. Absent ⇒ no check; the table rolls as authored. |
-| `fallback` | bool | no | At most one table. Used for a search the consumer can't match to any table. |
+| `fallback` | bool | no | At most one table. Backs the "Other" entry of the search action's manual choice (below). |
 | `note` | string | no | One line, observable register (already picked over; the back room is locked). |
 
-**A search is an attempt.** `{{user}}` says what they search. The consumer
-matches the place against table `name` and `aliases`, using the player's message
-and the Scene Tracker location. The small-model classification pass
-(`OUTCOME_AUTHORITY.md` §4.1b) is a natural later helper for unmatched names.
-The consumer rolls the table, pins the roll to that user message (swipes replay
-it), and injects the result as authoritative fact. The model narrates finding
-it. If nothing matches and there is no `fallback` table, the search finds no
-catalog items: whatever the scene supports is scenery and carries no stats.
+**A search is a HUD action.** A scavenge table rolls only when the player
+triggers it explicitly, through a search action in the consumer's HUD. Free prose
+never rolls a table on its own. This keeps every find deterministic and tied to a
+deliberate act, the same reasoning as the fire-mode toggle (§10): rolling a table
+is bookkeeping, and bookkeeping belongs to an explicit control.
+
+1. **Offer.** When the Scene Tracker location changes, the consumer matches it
+   against table `name` and `aliases` and offers each match as an action
+   ("Search Pharmacy"). It always offers a manual choice as well ("Search as…",
+   listing every table), because most searchable places are never authored: the
+   apartment the party wandered into has no entry, and its name won't match. The
+   `fallback` table, if any, backs an "Other" entry. Matching runs once per
+   location change against a short string, not against every message. Without a
+   location signal there is nothing to match, so only the manual choice is
+   offered.
+2. **Roll.** Choosing an action is the attempt. The consumer resolves the
+   table's `check`, if it has one, rolls the loot, and pins the roll to the user
+   turn the action is sent with: the player's message, or a turn the consumer
+   sends for the action alone. Swipes replay it (`OUTCOME_AUTHORITY.md` §4.2).
+3. **Inject.** The result enters the prompt as authoritative fact, with the same
+   standing as the state block (§4.5): what was searched, what was found (with
+   quantities and state), and whether the place is now depleted. The wording is
+   the consumer's. One possible form:
+   `[Searched Pharmacy. Found: 1× Field Dressing, $14. Place depleted.]` The
+   model narrates finding exactly that and no catalog item beyond it (§4.6).
+
+**Prose suggests; it does not roll.** When `{{user}}` writes "I check the
+cruiser," the consumer may surface the matching action ("Search Police
+cruiser?"), by name and alias matching or through the beat pass, which labels
+the clause a `search` (`RESOLUTION.md` §2.3, §2.9). It never rolls without the
+player choosing the action. An unconfirmed prose search finds no catalog items:
+whatever the scene supports is scenery and carries no stats.
+
+**The search is still an act in the fiction.** The action is the attempt and
+the injected result is its outcome; the player can write around it ("while Maya
+keeps watch at the door"). Noise, the time it takes, and the table's `check`
+all still apply.
 
 **Depletion** is keyed by table and place: the table `id` plus the Scene
 Tracker's current location. Searching a depleted place finds nothing ("the
-shelves were cleared already"), including on a later visit. Without a location
-signal, depletion can't be tracked and is skipped. Places refilling over time is
+shelves were cleared already"), including on a later visit. The consumer shows a
+depleted place's action as already searched ("Pharmacy — searched") rather than
+hiding it, so empty shelves are never a surprise. Without a location signal,
+depletion can't be tracked and is skipped. Places refilling over time is
 deferred (§7).
 
 **Vendor lines** are how the world produces a wandering trader: a search of an
@@ -804,7 +850,7 @@ trail.
 
 The model never sees the raw carrier (§2). The consumer injects a compact
 **state block** each turn. It covers the party's current resources, equipment,
-and `buildNote`. For weapons: the equipped weapon's mode, rounds in the inserted
+and `buildNote`. For weapons: which one is in hand (§3.11), the equipped weapon's mode, rounds in the inserted
 magazine (or loaded, for `internal` feed), how many loaded magazines remain, and
 any copy that is `broken`. "Last magazine" and "no loaded magazines, 45 loose
 rounds" are exactly the facts the model must not drift from. Money is shown with
@@ -828,7 +874,11 @@ and the user can confirm or correct it.
 **Shots are observed, rounds are counted.** The model reports trigger pulls
 ("fires twice"); the consumer multiplies by the current fire mode's `rounds` and
 decrements the inserted magazine. The model never reports a remaining-rounds
-figure, the same way it never reports an HP total.
+figure, the same way it never reports an HP total. **Nothing is counted
+twice:** trigger pulls the player's message declared are resolved and deducted
+before generation (`RESOLUTION.md` §2.9), and the model's narration of those
+same shots is not counted again. Observation counts only shots the fork didn't
+already resolve.
 
 **Narration never mints catalog items.** A catalog item enters the campaign only
 through a fork roll (bestiary loot, a scavenge table, a wandering vendor's
@@ -840,7 +890,10 @@ principle #13). Ordinary uncatalogued objects the scene supports stay free to
 pick up and carry no stats (`OUTCOME_AUTHORITY.md` §3.2).
 
 How the model reports changes (a tag, a scan, a UI action) is a consumer design
-question, out of scope for v0.
+question, out of scope for v0. One part is settled: **table rolls are HUD
+actions, not observations.** A search rolls its scavenge table only when the
+player chooses the search action (§3.12); the model's narration of searching
+never triggers one.
 
 ---
 
@@ -1269,7 +1322,7 @@ reloads' worth of ammunition, and the second one has to be refilled first.
 | `[[BODY_CYCLES]]` carrier, cycle seed payload | `BODY_CYCLES.md` |
 | `[[RPG_STATS]]` carrier, stat system, item catalog (weapons, magazines, ammunition), starting sheets, bestiary, currency and vendors | this document |
 | Item `type` / `nature` vocabulary, possession and legality checks on weapons and money | `OUTCOME_AUTHORITY.md` (Draft) |
-| Dice, math, modifiers, time, combat, attempt parsing — how the engine uses this payload | `RESOLUTION.md` (Placeholder, fork-authored) |
+| Dice, math, modifiers, time, combat, attempt parsing — how the engine uses this payload | `RESOLUTION.md` (§2 attempt interpretation Draft, rest Placeholder; fork-owned) |
 | Who decides outcomes; what `{{user}}`'s message can change | `OUTCOME_AUTHORITY.md` (Draft) |
 
 All are independently versioned. `[[RPG_STATS]]` reuses existing conventions on
@@ -1294,13 +1347,42 @@ not trip `BODY_CYCLES.md` §7.1's generic-carrier trigger (§1.3).
 - **How mode switches and reloads are reported** — narration observation, a HUD
   control, or both. A HUD control is the cleaner fit for out-of-fiction
   bookkeeping like a fire-mode toggle; a reload under fire is an in-fiction
-  attempt and probably belongs to narration.
+  attempt and probably belongs to narration. *Partly settled 2026-11-12:* one
+  the **player** writes is a `gear` beat with `op: reload`, `refill`, or `mode`,
+  resolved before generation (`RESOLUTION.md` §2.3). Still open: the HUD
+  control, and reloads the model narrates for other characters.
 - **Location identity.** Scavenge depletion and fixed-vendor trade both key off
   the Scene Tracker's current location as a free-text string. Two names for the
   same pharmacy deplete separately, and a vendor's `location` must match
-  verbatim. A stable location id (the way `MEMORY_CONTRACT.md` gives NPCs one)
-  may be needed before v1.
-- **Matching a search to a table.** Name and alias matching is brittle against
-  free prose ("I check the chemist's on the corner"). The small-model
-  classification pass is a candidate helper, or the HUD could offer the matching
-  tables as a choice.
+  verbatim. The search action (§3.12) leans on it harder: the location is what
+  the HUD matches to decide which searches to offer. A stable location id (the
+  way `MEMORY_CONTRACT.md` gives NPCs one) is likely needed before v1. It would
+  also open an additive producer field later: authored named places, each
+  listing the scavenge tables it offers, so a known pharmacy offers its search
+  without any name matching. **Places inside places** sharpen it: upstairs in a
+  house, the back room of a store. Is each its own location with its own
+  encounter chance and depletion, or does it share its parent's?
+  (`RESOLUTION.md` §2.11 example C rolls arrival for both in one turn.)
+- ~~**Matching a search to a table.**~~ Resolved 2026-11-11: a search is an
+  explicit HUD action (§3.12). Free prose only suggests the matching action and
+  never rolls a table; the manual "Search as…" choice covers places whose names
+  match nothing.
+- **Encounter data for arrival, time, and journey rolls.** `RESOLUTION.md` §2.5
+  has the fork roll what's in a place when the party enters it (`move`), what
+  finds them while they stay (`wait`, scaled by duration), and what meets them
+  on the road (the journey roll, scaled by distance, duration, or kind of
+  route). All three need an authored encounter chance, per kind of place and
+  per span of time or route, referencing bestiary entries. Not yet a field here. Likely candidates: encounter lines on
+  the scavenge tables (§3.12), or a separate table keyed the same way. Its own
+  PR.
+- **Re-entry.** Going back into a place already visited: does arrival roll
+  again (the world moved on) or not (it was cleared)? Possibly a per-table
+  setting, like `depletes`.
+- **World-authored stances.** `RESOLUTION.md` §2.7 defines four v0 stance axes
+  (`weapon`, `noise`, `cover`, `posture`). Whether `system` may add a world's
+  own axes or values (`warded`, `in formation`), and how a stance's modifier
+  would be declared.
+- **Split parties.** Party location is one value in fork state, so "We split up"
+  (`RESOLUTION.md` §2.11 example H) has nowhere to go: where Maya's search
+  happens, which place an arrival roll belongs to, and whose location the
+  Scene Tracker follows all need a shape.

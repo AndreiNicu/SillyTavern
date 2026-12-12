@@ -3,6 +3,7 @@ import { extension_settings, getContext } from '../../extensions.js';
 import { ConnectionManagerRequestService } from '../shared.js';
 import { getBase64Async, saveBase64AsFile, getFileExtension } from '../../utils.js';
 import { isDirectorCharacter } from '../../group-chats.js';
+import { parseLlmJson, describeUnreadableReply } from '../../llm-json.js';
 import {
     loadWorldInfo,
     saveWorldInfo,
@@ -28,8 +29,11 @@ const SCENE_PROMPT_KEY = 'world_forge_scene';
 // concise entries inside the chat-bound lorebook. Reuses the same secondary
 // LLM connection profile as the World Info "LLM Filter" feature.
 // ---------------------------------------------------------------------------
-const KM_EXTRACT_MAX_TOKENS = 1024;
-const KM_SUMMARIZE_MAX_TOKENS = 1536;
+// Side-LLM reply budgets are generous on purpose: a reasoning model's thinking
+// counts against them, and running out leaves an empty or cut-off answer. A
+// non-reasoning model stops at the end of its JSON, so the headroom is free there.
+const KM_EXTRACT_MAX_TOKENS = 3072;
+const KM_SUMMARIZE_MAX_TOKENS = 4096;
 const KM_MAX_CANDIDATES = 8;
 
 const DEFAULT_EXTRACT_PROMPT = [
@@ -223,32 +227,6 @@ function stripReasoning(text) {
     return String(text ?? '').replace(reasoningTagRegex, '').trim();
 }
 
-/**
- * Tolerant JSON-array extractor for LLM replies that may be fenced or padded
- * with prose. Returns the parsed array, or null if nothing usable was found.
- * @param {string} text Raw model output
- * @returns {any[]|null}
- */
-function extractJsonArray(text) {
-    if (!text) return null;
-    let s = String(text).replace(/```(?:json)?/gi, '').trim();
-
-    try {
-        const v = JSON.parse(s);
-        if (Array.isArray(v)) return v;
-    } catch { /* fall through to bracket scan */ }
-
-    const start = s.indexOf('[');
-    const end = s.lastIndexOf(']');
-    if (start !== -1 && end > start) {
-        try {
-            const v = JSON.parse(s.slice(start, end + 1));
-            if (Array.isArray(v)) return v;
-        } catch { /* give up */ }
-    }
-    return null;
-}
-
 const KM_STOPWORDS = new Set([
     'the', 'a', 'an', 'and', 'or', 'but', 'of', 'to', 'in', 'on', 'at', 'for', 'with', 'as', 'is',
     'are', 'was', 'were', 'be', 'been', 'his', 'her', 'their', 'its', 'our', 'your', 'my', 'he',
@@ -347,7 +325,9 @@ function buildScanTranscript() {
  * Run a single secondary-LLM request via the WI LLM filter connection profile.
  * @param {string} prompt
  * @param {number} maxTokens
- * @returns {Promise<string>} Cleaned text content
+ * @returns {Promise<{profileId: string, prompt: string, content: string, reasoning: string}>}
+ *   The raw reply: `content` is the answer (reasoning tags still in it, if the
+ *   model wrote them inline), `reasoning` is what the API returned separately.
  */
 async function callSmallLlm(prompt, maxTokens) {
     const profileId = String(world_info_llm_filter_profile || '');
@@ -355,8 +335,40 @@ async function callSmallLlm(prompt, maxTokens) {
         throw new Error('No Connection Profile set. Configure it under World Info → "LLM Filter".');
     }
     const result = await ConnectionManagerRequestService.sendRequest(profileId, prompt, maxTokens, { deterministic: true });
-    const content = (result && typeof result === 'object' && 'content' in result) ? String(result.content ?? '') : '';
-    return stripReasoning(content);
+    const field = key => ((result && typeof result === 'object' && key in result) ? String(result[key] ?? '') : '');
+    return { profileId, prompt, content: field('content'), reasoning: field('reasoning') };
+}
+
+/**
+ * Read the JSON answer out of a side-LLM reply, and record the call — readable or
+ * not — in the per-turn Debug Log ("Debug Log to File" in User Settings) the same
+ * way the lorebook LLM filter does. A reply that can't be read is always warned to
+ * the browser console with its raw text, whatever the extension's debug setting.
+ * @param {string} kind Label for the log, e.g. 'scene-tracker'
+ * @param {{profileId: string, prompt: string, content: string, reasoning: string}} reply From callSmallLlm
+ * @param {'object'|'array'} shape What the prompt asked for
+ * @returns {{ value: any, repaired: false | 'syntax' | 'truncated', error: null } | { value: null, repaired: false, error: string }}
+ */
+function readSmallLlmJson(kind, reply, shape) {
+    const parsed = parseLlmJson(reply.content, shape);
+    const error = parsed ? null : describeUnreadableReply(reply.content, reply.reasoning);
+    eventSource.emit(event_types.LLM_DECISION_CALL, {
+        kind,
+        profileId: reply.profileId,
+        prompt: reply.prompt,
+        response: reply.content,
+        error,
+        parsed: parsed ? { repaired: parsed.repaired } : null,
+        meta: { reasoningChars: reply.reasoning.length },
+    });
+    if (!parsed) {
+        warn(`${kind}: could not read the model reply — ${error}`, { content: reply.content, reasoningChars: reply.reasoning.length });
+        return { value: null, repaired: false, error };
+    }
+    if (parsed.repaired) {
+        warn(`${kind}: model reply needed repair (${parsed.repaired === 'truncated' ? 'cut off — kept the complete part' : 'malformed JSON'})`, reply.content);
+    }
+    return { ...parsed, error: null };
 }
 
 const KM_OWNER_TAG = 'world_forge_key_moments';
@@ -534,7 +546,7 @@ async function migrateOwnedBookToConstant() {
 // the prompt so the model keeps track of scene state across turns.
 // ---------------------------------------------------------------------------
 const SCENE_META_KEY = 'world_forge_scene';
-const SCENE_EXTRACT_MAX_TOKENS = 1024;
+const SCENE_EXTRACT_MAX_TOKENS = 4096;
 // Absence grace: how many consecutive auto/manual scans an NPC may go unmentioned
 // (without an explicit departure) before being dropped from the scene. Guards
 // against a quietly-present character flickering out just because the last N
@@ -1117,7 +1129,9 @@ const SCENE_EXTRACT_PROMPT = [
 ].join('\n');
 
 /**
- * Tolerant JSON-object extractor (mirrors extractJsonArray but for objects).
+ * Tolerant JSON-object extractor for World-Forge carrier payloads ([[DICE_TABLES]],
+ * [[BODY_CYCLES]], …). Deliberately does no repair; side-LLM replies go through
+ * readSmallLlmJson instead.
  * @param {string} text
  * @returns {Record<string, any>|null}
  */
@@ -2427,12 +2441,15 @@ async function refreshSceneFromChat() {
         'Reply with only the JSON object describing the current scene.',
     ].join('\n');
 
-    const content = await callSmallLlm(prompt, SCENE_EXTRACT_MAX_TOKENS);
-    const parsed = extractJsonObject(content);
-    if (!parsed) {
-        log('scene refresh: unparseable response', content);
-        throw new Error('Could not parse the model reply.');
+    const reply = await callSmallLlm(prompt, SCENE_EXTRACT_MAX_TOKENS);
+    const read = readSmallLlmJson('scene-tracker', reply, 'object');
+    if (read.error) {
+        throw new Error(`Could not parse the model reply. ${read.error}`);
     }
+    const parsed = read.value;
+    // A reply cut off by the token budget only lists the people it got to, so
+    // nobody's absence from it means anything: honour explicit departures only.
+    const partial = read.repaired === 'truncated';
 
     const scene = getSceneData();
     if (typeof parsed.location === 'string' && parsed.location.trim()) {
@@ -2493,6 +2510,7 @@ async function refreshSceneFromChat() {
         if (p.role === 'user') return true;
         if (hasLeft(p)) return false;
         if (isPresentNow(p)) { p.missesScans = 0; return true; }
+        if (partial) return true;
         if (p.role === 'npc') {
             p.missesScans = (p.missesScans || 0) + 1;
             if (p.missesScans >= SCENE_ABSENCE_GRACE) return false;
@@ -2741,11 +2759,11 @@ async function runExtract() {
             'Reply with only the JSON array of candidate key moments.',
         ].join('\n');
 
-        const content = await callSmallLlm(prompt, KM_EXTRACT_MAX_TOKENS);
-        const parsed = extractJsonArray(content);
+        const reply = await callSmallLlm(prompt, KM_EXTRACT_MAX_TOKENS);
+        const read = readSmallLlmJson('key-moments-extract', reply, 'array');
+        const parsed = read.value;
         if (!parsed) {
-            log('extract: unparseable response', content);
-            setStatus('Could not parse the model reply. You can still type a moment below and Record it.', true);
+            setStatus(`Could not parse the model reply. ${read.error} You can still type a moment below and Record it.`, true);
             renderCandidates([]);
             return;
         }
@@ -2791,11 +2809,11 @@ async function runRecord() {
             'Reply with only the JSON array of entry objects.',
         );
 
-        const content = await callSmallLlm(promptParts.join('\n'), KM_SUMMARIZE_MAX_TOKENS);
-        const parsed = extractJsonArray(content);
+        const reply = await callSmallLlm(promptParts.join('\n'), KM_SUMMARIZE_MAX_TOKENS);
+        const read = readSmallLlmJson('key-moments-record', reply, 'array');
+        const parsed = read.value;
         if (!parsed || parsed.length === 0) {
-            log('record: unparseable response', content);
-            setStatus('The model did not return usable entries. Try rephrasing your guidance.', true);
+            setStatus(read.error ? `Could not parse the model reply. ${read.error}` : 'The model did not return usable entries. Try rephrasing your guidance.', true);
             return;
         }
 

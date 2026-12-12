@@ -32,8 +32,8 @@ const SCENE_PROMPT_KEY = 'world_forge_scene';
 // Side-LLM reply budgets are generous on purpose: a reasoning model's thinking
 // counts against them, and running out leaves an empty or cut-off answer. A
 // non-reasoning model stops at the end of its JSON, so the headroom is free there.
-const KM_EXTRACT_MAX_TOKENS = 3072;
-const KM_SUMMARIZE_MAX_TOKENS = 4096;
+const KM_EXTRACT_MAX_TOKENS = 10000;
+const KM_SUMMARIZE_MAX_TOKENS = 10000;
 const KM_MAX_CANDIDATES = 8;
 
 const DEFAULT_EXTRACT_PROMPT = [
@@ -546,7 +546,7 @@ async function migrateOwnedBookToConstant() {
 // the prompt so the model keeps track of scene state across turns.
 // ---------------------------------------------------------------------------
 const SCENE_META_KEY = 'world_forge_scene';
-const SCENE_EXTRACT_MAX_TOKENS = 4096;
+const SCENE_EXTRACT_MAX_TOKENS = 10000;
 // Absence grace: how many consecutive auto/manual scans an NPC may go unmentioned
 // (without an explicit departure) before being dropped from the scene. Guards
 // against a quietly-present character flickering out just because the last N

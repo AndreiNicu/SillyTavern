@@ -1,7 +1,8 @@
 import { Fuse } from '../lib.js';
 
 import { saveSettings, substituteParams, getRequestHeaders, chat_metadata, this_chid, characters, saveCharacterDebounced, menu_type, eventSource, event_types, getExtensionPromptByName, saveMetadata, getCurrentChatId, extension_prompt_roles, create_save, createOrEditCharacter, name1, getOneCharacter, select_selected_character } from '../script.js';
-import { download, debounce, initScrollHeight, resetScrollHeight, parseJsonFile, extractDataFromPng, getFileBuffer, getCharaFilename, getSortableDelay, escapeRegex, PAGINATION_TEMPLATE, navigation_option, waitUntilCondition, isTrueBoolean, setValueByPath, flashHighlight, select2ModifyOptions, getSelect2OptionId, dynamicSelect2DataViaAjax, highlightRegex, select2ChoiceClickSubscribe, isFalseBoolean, getSanitizedFilename, checkOverwriteExistingData, getStringHash, parseStringArray, cancelDebounce, findChar, onlyUnique, equalsIgnoreCaseAndAccents, uuidv4, normalizeArray, getUniqueName, logSlashCommandWarn, addLongPressEvent, stripReasoningTags, parseJsonArrayFromText, escapeHtml, setInfoBlock, clearInfoBlock } from './utils.js';
+import { download, debounce, initScrollHeight, resetScrollHeight, parseJsonFile, extractDataFromPng, getFileBuffer, getCharaFilename, getSortableDelay, escapeRegex, PAGINATION_TEMPLATE, navigation_option, waitUntilCondition, isTrueBoolean, setValueByPath, flashHighlight, select2ModifyOptions, getSelect2OptionId, dynamicSelect2DataViaAjax, highlightRegex, select2ChoiceClickSubscribe, isFalseBoolean, getSanitizedFilename, checkOverwriteExistingData, getStringHash, parseStringArray, cancelDebounce, findChar, onlyUnique, equalsIgnoreCaseAndAccents, uuidv4, normalizeArray, getUniqueName, logSlashCommandWarn, addLongPressEvent, stripReasoningTags, escapeHtml, setInfoBlock, clearInfoBlock } from './utils.js';
+import { parseLlmJson, describeUnreadableReply } from './llm-json.js';
 import { extension_settings, getContext } from './extensions.js';
 import { NOTE_MODULE_NAME, metadata_keys, shouldWIAddPrompt } from './authors-note.js';
 import { isMobile } from './RossAscends-mods.js';
@@ -124,8 +125,10 @@ Apply these rules in priority order (rule 1 is the highest priority and override
 
 Output format: a JSON array of integer indices and nothing else.
 Examples: [1,3,7]   [2]   []`;
-// Generous cap so thinking models have room for reasoning + the JSON answer.
-const LLM_FILTER_MAX_TOKENS = 2048;
+// Generous on purpose: a reasoning model's thinking counts against this budget, and
+// running out leaves an empty or cut-off answer. A non-reasoning model stops at the
+// end of its short JSON array, so the headroom costs nothing there.
+const LLM_FILTER_MAX_TOKENS = 4096;
 const saveWorldDebounced = debounce(async (name, data) => await _save(name, data), debounce_timeout.relaxed);
 const saveSettingsDebounced = debounce(() => {
     Object.assign(world_info, { globalSelect: selected_world_info });
@@ -4831,7 +4834,7 @@ function getLlmFilterCandidates(sortedEntries) {
  */
 function parseLlmFilterIndices(text, candidateCount) {
     const cleaned = stripReasoningTags(text);
-    let parsed = parseJsonArrayFromText(cleaned);
+    let parsed = parseLlmJson(cleaned, 'array')?.value ?? null;
     if (!parsed) {
         // Fallback: thinking-model output with no parseable array — last resort, scan
         // for digit sequences. Operate on the post-strip text so we don't pull numbers
@@ -5047,9 +5050,11 @@ async function applyLlmKeyFilter(sortedEntries, chat) {
     const prompt = promptParts.join('\n');
 
     let content = '';
+    let reasoning = '';
     try {
         const result = await ConnectionManagerRequestService.sendRequest(world_info_llm_filter_profile, prompt, LLM_FILTER_MAX_TOKENS, { deterministic: true });
         content = (result && typeof result === 'object' && 'content' in result) ? String(result.content ?? '') : '';
+        reasoning = (result && typeof result === 'object' && 'reasoning' in result) ? String(result.reasoning ?? '') : '';
     } catch (error) {
         eventSource.emit(event_types.LLM_DECISION_CALL, {
             kind: 'wi-filter',
@@ -5067,16 +5072,18 @@ async function applyLlmKeyFilter(sortedEntries, chat) {
 
     if (!indices) {
         // Fail-open: keep nothing extra; let the normal regex scan run instead.
+        const reason = describeUnreadableReply(content, reasoning);
+        console.warn('[WI] LLM filter reply could not be read:', reason, { content, reasoningChars: reasoning.length });
         eventSource.emit(event_types.LLM_DECISION_CALL, {
             kind: 'wi-filter',
             profileId: world_info_llm_filter_profile,
             prompt,
             response: content,
-            error: 'Could not parse LLM filter response',
+            error: `Could not parse LLM filter response: ${reason}`,
             parsed: null,
-            meta: { candidates: filtered.length, eligible: candidates.length },
+            meta: { candidates: filtered.length, eligible: candidates.length, reasoningChars: reasoning.length },
         });
-        throw new Error('Could not parse LLM filter response');
+        throw new Error(`Could not parse LLM filter response. ${reason}`);
     }
 
     for (const i of indices) {

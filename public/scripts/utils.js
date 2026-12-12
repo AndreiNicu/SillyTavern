@@ -17,6 +17,7 @@ import { getTagsList } from './tags.js';
 import { groups, selected_group } from './group-chats.js';
 import { getCurrentLocale, t } from './i18n.js';
 import { importWorldInfo } from './world-info.js';
+import { stripReasoningBlocks } from './llm-json.js';
 
 export const shiftUpByOne = (e, i, a) => a[i] = e + 1;
 export const shiftDownByOne = (e, i, a) => a[i] = e - 1;
@@ -356,18 +357,16 @@ export function isDigitsOnly(str) {
 }
 
 /**
- * Strip common reasoning/thinking tags from a model's output so a downstream parser
- * can find the actual answer. Handles `<think>`, `<thinking>`, `<reasoning>`,
- * `<|think|>`, and `<|begin_of_thought|>` style blocks.
+ * Strip reasoning/thinking from a model's output so a downstream parser can find the
+ * actual answer. Handles `<think>`, `<thinking>`, `<thought>`, `<reasoning>`,
+ * `<|think|>` and `<|begin_of_thought|>` blocks, a stray closing tag left by a chat
+ * template that opened the block itself, and a block that was never closed because
+ * the reply was cut off. See {@link stripReasoningBlocks}.
  * @param {string} text Raw model output
  * @returns {string} Output with thinking blocks removed
  */
 export function stripReasoningTags(text) {
-    if (!text) return '';
-    return String(text)
-        .replace(/<(?:think(?:ing)?|reasoning)>[\s\S]*?<\/(?:think(?:ing)?|reasoning)>/gi, '')
-        .replace(/<\|think\|>[\s\S]*?<\|\/think\|>/gi, '')
-        .replace(/<\|begin_of_thought\|>[\s\S]*?<\|end_of_thought\|>/gi, '');
+    return stripReasoningBlocks(text);
 }
 
 /**

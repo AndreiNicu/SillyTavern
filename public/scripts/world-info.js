@@ -128,7 +128,7 @@ Examples: [1,3,7]   [2]   []`;
 // Generous on purpose: a reasoning model's thinking counts against this budget, and
 // running out leaves an empty or cut-off answer. A non-reasoning model stops at the
 // end of its short JSON array, so the headroom costs nothing there.
-const LLM_FILTER_MAX_TOKENS = 4096;
+const LLM_FILTER_MAX_TOKENS = 10000;
 const saveWorldDebounced = debounce(async (name, data) => await _save(name, data), debounce_timeout.relaxed);
 const saveSettingsDebounced = debounce(() => {
     Object.assign(world_info, { globalSelect: selected_world_info });

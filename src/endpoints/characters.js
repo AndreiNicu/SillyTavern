@@ -14,7 +14,7 @@ import storage from 'node-persist';
 
 import { AVATAR_WIDTH, AVATAR_HEIGHT, DEFAULT_AVATAR_PATH } from '../constants.js';
 import { default as validateAvatarUrlMiddleware, getFileNameValidationFunction, forbiddenRegExp } from '../middleware/validateFileName.js';
-import { deepMerge, humanizedDateTime, tryParse, MemoryLimitedMap, getConfigValue, mutateJsonString, clientRelativePath, getUniqueName, sanitizeSafeCharacterReplacements, getArrayBufferSlice } from '../util.js';
+import { deepMerge, humanizedDateTime, tryParse, MemoryLimitedMap, getConfigValue, mutateJsonString, clientRelativePath, getUniqueName, sanitizeSafeCharacterReplacements, sanitizeFileName, getArrayBufferSlice, getImportImageExtension } from '../util.js';
 import { TavernCardValidator } from '../validator/TavernCardValidator.js';
 import { parse, read, write } from '../character-card-parser.js';
 import { readWorldInfoFile } from './worldinfo.js';
@@ -143,7 +143,10 @@ class DiskCache {
             }
             for (const key of this.hashedKeys) {
                 if (!validKeys.has(key)) {
-                    await cache.removeItem(key);
+                    // `removeItem` hashes its argument again, so it must be given the
+                    // original key. The directory listing only contains hashed file
+                    // names, so delete the file directly instead.
+                    await cache.deleteFile(path.join(this.cachePath, key));
                 }
             }
         } catch (error) {
@@ -221,6 +224,11 @@ async function readCharacterData(inputFile, inputFormat = 'png') {
  */
 async function writeCharacterData(inputFile, data, outputFile, request, crop = undefined) {
     try {
+        if (!sanitizeFileName(outputFile)) {
+            console.warn('Character file name is empty after sanitizing, not writing the card.');
+            return false;
+        }
+
         // Reset the cache
         for (const key of memoryCache.keys()) {
             if (Buffer.isBuffer(inputFile)) {
@@ -724,6 +732,24 @@ function convertWorldInfoToCharacterBook(name, entries) {
 }
 
 /**
+ * Gets the avatar image for a character imported from a file without an embedded image.
+ * Keeps the current avatar if an existing character is being replaced.
+ * @param {import('../users.js').UserDirectoryList} directories User directories
+ * @param {string|undefined} preservedFileName Preserved file name
+ * @returns {string} Path to the avatar image
+ */
+function getImportAvatarPath(directories, preservedFileName) {
+    if (preservedFileName) {
+        const avatarPath = path.join(directories.characters, `${preservedFileName}.png`);
+        if (fs.existsSync(avatarPath)) {
+            return avatarPath;
+        }
+    }
+
+    return DEFAULT_AVATAR_PATH;
+}
+
+/**
  * Import a character from a YAML file.
  * @param {string} uploadPath Path to the uploaded file
  * @param {{ request: import('express').Request, response: import('express').Response }} context Express request and response objects
@@ -752,7 +778,8 @@ async function importFromYaml(uploadPath, context, preservedFileName) {
         'creator': '',
         'tags': '',
     }, context.request.user.directories);
-    const result = await writeCharacterData(DEFAULT_AVATAR_PATH, JSON.stringify(char), fileName, context.request);
+    const avatarPath = getImportAvatarPath(context.request.user.directories, preservedFileName);
+    const result = await writeCharacterData(avatarPath, JSON.stringify(char), fileName, context.request);
     return result ? fileName : '';
 }
 
@@ -783,6 +810,9 @@ async function importFromCharX(uploadPath, { request }, preservedFileName) {
     processedCard.create_date = new Date().toISOString();
 
     const fileName = preservedFileName || getPngName(processedCard.name, request.user.directories);
+    if (!fileName) {
+        return '';
+    }
     // Use the actual character name for asset folders, not the unique filename
     // ST's sprite system looks up by character name, not PNG filename
     const characterFolder = processedCard.name;
@@ -810,6 +840,9 @@ async function importFromByaf(uploadPath, { request }, preservedFileName) {
     const byafData = await new ByafParser(data).parse();
     const card = readFromV2(byafData.card);
     const fileName = preservedFileName || getPngName(sanitize(byafData.character.displayName || card.name, { replacement: sanitizeSafeCharacterReplacements }), request.user.directories);
+    if (!fileName) {
+        return '';
+    }
 
     // Don't import chats and images if the character is being replaced or updated, instead of newly imported.
     if (!preservedFileName) {
@@ -828,7 +861,11 @@ async function importFromByaf(uploadPath, { request }, preservedFileName) {
 
         // Upload backgrounds
         for (const bg of byafData.chatBackgrounds) {
-            const extension = path.extname(bg.paths?.[0]) || '.png';
+            const extension = getImportImageExtension(bg.paths?.[0]);
+            if (!extension) {
+                console.warn(`Skipped background ${bg.paths?.[0]} from BYAF import: not a supported image type`);
+                continue;
+            }
             const baseName = `${path.basename(fileName)}_bg`;
             const filePath = path.join(request.user.directories.userImages, fileName);
             if (!fs.existsSync(filePath)) fs.mkdirSync(filePath, { recursive: true });
@@ -854,14 +891,19 @@ async function importFromByaf(uploadPath, { request }, preservedFileName) {
             card.chat = path.basename(chats[0], path.extname(chats[0]));
         }
 
-        // Save alternate icons for the character.
-        for (const icon of byafData.images.slice(1)) {
+        // Save alternate icons for the character. They need a folder named after the character.
+        const altImagesName = sanitize(card.name);
+        for (const icon of altImagesName ? byafData.images.slice(1) : []) {
             // BYAF does not support character expressions, so using the same structure will not result in conflicts,
             // even if the expression system did not tolerate additional icons that are not mapped to expressions.
             // This will not yet allow changing icons within the UI but at least the icons will be available for manual selection, rather than being lost.
-            const altImagesFolder = path.join(request.user.directories.characters, sanitize(card.name));
+            const altImagesFolder = path.join(request.user.directories.characters, altImagesName);
             if (!fs.existsSync(altImagesFolder)) fs.mkdirSync(altImagesFolder, { recursive: true });
-            const extension = path.extname(icon.filename) || '.png';
+            const extension = getImportImageExtension(icon.filename);
+            if (!extension) {
+                console.warn(`Skipped alternate icon ${icon.filename} from BYAF import: not a supported image type`);
+                continue;
+            }
             const file = getUniqueName(`${sanitize(icon.label, { replacement: sanitizeSafeCharacterReplacements }) || 'alt'}`, (name) => fs.existsSync(path.join(altImagesFolder, `${name}${extension}`)));
             if (Buffer.isBuffer(icon.image)) {
                 writeFileAtomicSync(path.join(altImagesFolder, `${file}${extension}`), icon.image);
@@ -887,6 +929,7 @@ async function importFromJson(uploadPath, { request }, preservedFileName) {
     fs.unlinkSync(uploadPath);
 
     let jsonData = JSON.parse(data);
+    const avatarPath = getImportAvatarPath(request.user.directories, preservedFileName);
 
     if (jsonData.spec !== undefined) {
         console.info(`Importing from ${jsonData.spec} json`);
@@ -900,7 +943,7 @@ async function importFromJson(uploadPath, { request }, preservedFileName) {
         jsonData.create_date = new Date().toISOString();
         const pngName = preservedFileName || getPngName(jsonData.name, request.user.directories);
         const char = JSON.stringify(jsonData);
-        const result = await writeCharacterData(DEFAULT_AVATAR_PATH, char, pngName, request);
+        const result = await writeCharacterData(avatarPath, char, pngName, request);
         return result ? pngName : '';
     } else if (jsonData.name !== undefined) {
         console.info('Importing from v1 json');
@@ -926,7 +969,7 @@ async function importFromJson(uploadPath, { request }, preservedFileName) {
         };
         char = convertToV2(char, request.user.directories);
         let charJSON = JSON.stringify(char);
-        const result = await writeCharacterData(DEFAULT_AVATAR_PATH, charJSON, pngName, request);
+        const result = await writeCharacterData(avatarPath, charJSON, pngName, request);
         return result ? pngName : '';
     } else if (jsonData.char_name !== undefined) {
         //json Pygmalion notepad
@@ -953,7 +996,7 @@ async function importFromJson(uploadPath, { request }, preservedFileName) {
         };
         char = convertToV2(char, request.user.directories);
         const charJSON = JSON.stringify(char);
-        const result = await writeCharacterData(DEFAULT_AVATAR_PATH, charJSON, pngName, request);
+        const result = await writeCharacterData(avatarPath, charJSON, pngName, request);
         return result ? pngName : '';
     }
 
@@ -1030,20 +1073,31 @@ router.post('/create', getFileNameValidationFunction('file_name'), async functio
         request.body.ch_name = sanitize(request.body.ch_name);
 
         const char = JSON.stringify(charaFormatData(request.body, request.user.directories));
-        const internalName = request.body.file_name || getPngName(request.body.ch_name, request.user.directories);
+        const internalName = request.body.file_name
+            ? sanitizeFileName(request.body.file_name)
+            : getPngName(request.body.ch_name, request.user.directories);
+        if (!internalName) {
+            return response.status(400).send('Error: invalid name.');
+        }
         const avatarName = `${internalName}.png`;
         const chatsPath = path.join(request.user.directories.chats, internalName);
 
         if (!fs.existsSync(chatsPath)) fs.mkdirSync(chatsPath);
 
         if (!request.file) {
-            await writeCharacterData(DEFAULT_AVATAR_PATH, char, internalName, request);
+            const result = await writeCharacterData(DEFAULT_AVATAR_PATH, char, internalName, request);
+            if (!result) {
+                return response.sendStatus(500);
+            }
             return response.send(avatarName);
         } else {
             const crop = tryParse(request.query.crop);
             const uploadPath = path.join(request.file.destination, request.file.filename);
-            await writeCharacterData(uploadPath, char, internalName, request, crop);
+            const result = await writeCharacterData(uploadPath, char, internalName, request, crop);
             fs.unlinkSync(uploadPath);
+            if (!result) {
+                return response.sendStatus(500);
+            }
             return response.send(avatarName);
         }
     } catch (err) {
@@ -1058,9 +1112,12 @@ router.post('/rename', validateAvatarUrlMiddleware, async function (request, res
     }
 
     const oldAvatarName = request.body.avatar_url;
-    const newName = sanitize(request.body.new_name);
-    const oldInternalName = path.parse(request.body.avatar_url).name;
+    const newName = sanitizeFileName(request.body.new_name);
+    const oldInternalName = getCharacterChatsFolder(oldAvatarName);
     const newInternalName = getPngName(newName, request.user.directories);
+    if (!oldInternalName || !newInternalName) {
+        return response.sendStatus(400);
+    }
     const newAvatarName = `${newInternalName}.png`;
 
     const oldAvatarPath = path.join(request.user.directories.characters, oldAvatarName);
@@ -1078,8 +1135,9 @@ router.post('/rename', validateAvatarUrlMiddleware, async function (request, res
         _.set(oldData, 'name', newName);
         const newData = JSON.stringify(oldData);
 
-        // Write data to new location
-        await writeCharacterData(oldAvatarPath, newData, newInternalName, request);
+        // Write data to new location. The old card and its chats must stay untouched if this fails.
+        const result = await writeCharacterData(oldAvatarPath, newData, newInternalName, request);
+        if (!result) throw new Error('Failed to write renamed character file');
 
         // Rename chats folder
         if (fs.existsSync(oldChatsPath) && !fs.existsSync(newChatsPath)) {
@@ -1137,15 +1195,21 @@ router.post('/edit', validateAvatarUrlMiddleware, async function (request, respo
     try {
         if (!request.file) {
             const avatarPath = path.join(request.user.directories.characters, request.body.avatar_url);
-            await writeCharacterData(avatarPath, char, targetFile, request);
+            const result = await writeCharacterData(avatarPath, char, targetFile, request);
+            if (!result) {
+                return response.sendStatus(500);
+            }
         } else {
             const crop = tryParse(request.query.crop);
             const newAvatarPath = path.join(request.file.destination, request.file.filename);
-            invalidateThumbnail(request.user.directories, 'avatar', request.body.avatar_url);
-            await writeCharacterData(newAvatarPath, char, targetFile, request, crop);
+            const result = await writeCharacterData(newAvatarPath, char, targetFile, request, crop);
             fs.unlinkSync(newAvatarPath);
+            if (!result) {
+                return response.sendStatus(500);
+            }
 
             // Bust cache to reload the new avatar
+            invalidateThumbnail(request.user.directories, 'avatar', request.body.avatar_url);
             cacheBuster.bust(request, response);
         }
 
@@ -1181,10 +1245,14 @@ router.post('/edit-avatar', validateAvatarUrlMiddleware, async function (request
 
         const crop = tryParse(request.query.crop);
         const fileName = request.body.avatar_url.replace('.png', '');
-        await writeCharacterData(uploadPath, data, fileName, request, crop);
+        const result = await writeCharacterData(uploadPath, data, fileName, request, crop);
 
         // Remove uploaded temp file
         fs.unlinkSync(uploadPath);
+
+        if (!result) {
+            return response.sendStatus(500);
+        }
 
         // Reset images caches
         cacheBuster.bust(request, response);
@@ -1343,7 +1411,8 @@ router.post('/edit-attribute', validateAvatarUrlMiddleware, async function (requ
         char.data[request.body.field] = request.body.value;
         let newCharJSON = JSON.stringify(char);
         const targetFile = (request.body.avatar_url).replace('.png', '');
-        await writeCharacterData(avatarPath, newCharJSON, targetFile, request);
+        const result = await writeCharacterData(avatarPath, newCharJSON, targetFile, request);
+        if (!result) throw new Error('Failed to write character file');
         return response.sendStatus(200);
     } catch (err) {
         console.error('An error occurred, character edit invalidated.', err);
@@ -1419,7 +1488,8 @@ async function mergeCharacterUpdate(avatarPath, avatar, updateData, request, sho
     }
 
     const targetImg = avatar.replace('.png', '');
-    await writeCharacterData(avatarPath, JSON.stringify(character), targetImg, request);
+    const written = await writeCharacterData(avatarPath, JSON.stringify(character), targetImg, request);
+    if (!written) throw new Error(`Failed to write character file: ${avatar}`);
     return { ok: true };
 }
 
@@ -1543,6 +1613,12 @@ router.post('/delete', validateAvatarUrlMiddleware, async function (request, res
         return response.sendStatus(403);
     }
 
+    const chatsFolder = getCharacterChatsFolder(request.body.avatar_url);
+    if (!chatsFolder) {
+        console.error('Character chats folder name is empty after sanitizing');
+        return response.sendStatus(403);
+    }
+
     const avatarPath = path.join(request.user.directories.characters, request.body.avatar_url);
     if (!fs.existsSync(avatarPath)) {
         return response.sendStatus(400);
@@ -1559,16 +1635,10 @@ router.post('/delete', validateAvatarUrlMiddleware, async function (request, res
         console.warn('Failed to delete character video', videoErr);
     }
 
-    let dir_name = (request.body.avatar_url.replace('.png', ''));
-
-    if (!dir_name.length) {
-        console.error('Malicious dirname prevented');
-        return response.sendStatus(403);
-    }
 
     if (request.body.delete_chats == true) {
         try {
-            await fs.promises.rm(path.join(request.user.directories.chats, sanitize(dir_name)), { recursive: true, force: true });
+            await fs.promises.rm(path.join(request.user.directories.chats, chatsFolder), { recursive: true, force: true });
         } catch (err) {
             console.error(err);
             return response.sendStatus(500);
@@ -1629,7 +1699,10 @@ router.post('/chats', validateAvatarUrlMiddleware, async function (request, resp
     try {
         if (!request.body) return response.sendStatus(400);
 
-        const characterDirectory = (request.body.avatar_url).replace('.png', '');
+        const characterDirectory = getCharacterChatsFolder(request.body.avatar_url);
+        if (!characterDirectory) {
+            return response.send({ error: true });
+        }
         const chatsDirectory = path.join(request.user.directories.chats, characterDirectory);
 
         if (!fs.existsSync(chatsDirectory)) {
@@ -1667,10 +1740,13 @@ router.post('/chats', validateAvatarUrlMiddleware, async function (request, resp
  * Gets the name for the uploaded PNG file.
  * @param {string} file File name
  * @param {import('../users.js').UserDirectoryList} directories User directories
- * @returns {string} - The name for the uploaded PNG file
+ * @returns {string} - The name for the uploaded PNG file, or an empty string if the name is empty after sanitizing
  */
 function getPngName(file, directories) {
-    file = sanitize(file);
+    file = sanitizeFileName(file);
+    if (!file) {
+        return '';
+    }
     return getUniqueName(file, (name) => fs.existsSync(path.join(directories.characters, `${name}.png`)),
         { nameBuilder: (base, i) => i === 0 ? base : `${base}${i}`, startIndex: 0, maxTries: 10000 }) ?? file;
 }
@@ -1682,8 +1758,21 @@ function getPngName(file, directories) {
  */
 function getPreservedName(request) {
     return typeof request.body.preserved_name === 'string' && request.body.preserved_name.length > 0
-        ? path.parse(request.body.preserved_name).name
+        ? sanitizeFileName(path.parse(request.body.preserved_name).name) || undefined
         : undefined;
+}
+
+/**
+ * Gets the name of the chats folder for a character avatar file name.
+ * @param {unknown} avatarUrl Avatar file name of the character
+ * @returns {string} Folder name, or an empty string if the avatar file name is not a usable file name
+ */
+export function getCharacterChatsFolder(avatarUrl) {
+    const avatarName = sanitizeFileName(avatarUrl);
+    if (!avatarName || avatarName !== avatarUrl) {
+        return '';
+    }
+    return sanitizeFileName(avatarName.replace('.png', ''));
 }
 
 router.post('/import', async function (request, response) {

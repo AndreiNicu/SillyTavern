@@ -30,83 +30,137 @@ const OPENROUTER_PROVIDERS = [
     // Their docs no longer displays the list, which had "super dead" ones at top, thankfully gone from /v1/providers
     'AI21',
     'AionLabs',
-    'Alibaba',
     'AkashML',
+    'Alibaba',
     'Amazon Bedrock',
     'Amazon Nova',
     'Ambient',
+    'Ant Digital',
     'Anthropic',
+    'Anyscale',
     'Arcee AI',
+    'AssemblyAI',
     'AtlasCloud',
     'Avian',
     'Azure',
     'Baidu',
     'BaseTen',
     'Black Forest Labs',
+    'Celeris',
     'Cerebras',
     'Chutes',
     'Cirrascale',
     'Clarifai',
+    'Claude Platform on AWS',
     'Cloudflare',
     'Cohere',
+    'Confidential AI',
+    'CoreWeave',
+    'Cosine',
     'Crucible',
     'Crusoe',
+    'Darkbloom',
+    'Databricks',
+    'Decart',
+    'Deepgram',
     'DeepInfra',
     'DeepSeek',
     'DekaLLM',
+    'DigitalOcean',
+    'Doubleword',
+    'ElevenLabs',
     'FakeProvider',
     'Featherless',
     'Fireworks',
+    'Fish Audio',
     'Friendli',
     'GMICloud',
     'Google',
     'Google AI Studio',
     'Groq',
+    'HeyGen',
     'Hyperbolic',
     'Inception',
     'Inceptron',
+    'Inferact vLLM',
     'InferenceNet',
     'Infermatic',
     'Inflection',
+    'Inworld',
     'Io Net',
     'Ionstream',
+    'Juice',
+    'Krea',
+    'KT',
+    'LangChain',
     'Liquid',
+    'Makora',
     'Mancer 2',
     'Mara',
+    'Meta',
     'Minimax',
     'Mistral',
+    'Modal',
     'ModelRun',
     'Modular',
     'Moonshot AI',
     'Morph',
-    'NCompass',
+    'Near AI',
     'Nebius',
     'Nex AGI',
     'NextBit',
     'Novita',
+    'Nscale',
     'Nvidia',
+    'Ollama',
     'OpenAI',
     'OpenInference',
+    'Ornn',
+    'Parallel',
     'Parasail',
+    'Pareto Inference',
+    'ParetoAlpha',
+    'Particle AI',
+    'Pearl Research',
     'Perceptron',
     'Perplexity',
     'Phala',
     'Poolside',
+    'PrimaLabs',
+    'PrimeIntellect',
+    'Quiver',
     'Recraft',
+    'Recursive',
+    'Reflection',
     'Reka',
     'Relace',
+    'Respan',
+    'River',
+    'Runway',
+    'Sail Research',
+    'Sakana AI',
     'SambaNova',
+    'ScaleDown',
     'Seed',
     'SiliconFlow',
     'Sourceful',
+    'Speechify',
     'Stealth',
     'StepFun',
     'StreamLake',
+    'Subquadratic',
     'Switchpoint',
+    'Tencent',
+    'Tenstorrent',
+    'Thinking Machines',
+    'Tinfoil',
     'Together',
+    'TypeSafe',
+    'Unbiased',
     'Upstage',
     'Venice',
-    'WandB',
+    'VoyageAI by MongoDB',
+    'Wafer',
     'xAI',
     'Xiaomi',
     'Z.AI',
@@ -183,10 +237,6 @@ const NANOGPT_PROVIDERS = [
         'label': 'Chutes',
     },
     {
-        'id': 'clarifai',
-        'label': 'Clarifai',
-    },
-    {
         'id': 'cloudflare',
         'label': 'Cloudflare',
     },
@@ -209,6 +259,10 @@ const NANOGPT_PROVIDERS = [
     {
         'id': 'deepinfra',
         'label': 'DeepInfra',
+    },
+    {
+        'id': 'deepinfra-flex',
+        'label': 'DeepInfra Flex',
     },
     {
         'id': 'deepseek',
@@ -259,12 +313,24 @@ const NANOGPT_PROVIDERS = [
         'label': 'Entrim',
     },
     {
+        'id': 'unrestricted',
+        'label': 'Unrestricted',
+    },
+    {
         'id': 'runanywhere',
         'label': 'RunAnywhere (Wally)',
     },
     {
         'id': 'runanywhere-fast',
         'label': 'RunAnywhere Fast (Wally)',
+    },
+    {
+        'id': 'abliteratedllm',
+        'label': 'AbliteratedLLM',
+    },
+    {
+        'id': 'pearl',
+        'label': 'Pearl Research (direct ZDR)',
     },
     {
         'id': 'creekside',
@@ -279,6 +345,10 @@ const NANOGPT_PROVIDERS = [
         'label': 'CoralBricks Standard',
     },
     {
+        'id': 'coralbricks-value',
+        'label': 'CoralBricks Value',
+    },
+    {
         'id': 'orcarouter',
         'label': 'OrcaRouter',
     },
@@ -289,6 +359,46 @@ const NANOGPT_PROVIDERS = [
     {
         'id': 'gmicloud',
         'label': 'GMICloud',
+    },
+    {
+        'id': 'river',
+        'label': 'River',
+    },
+    {
+        'id': 'nex-agi',
+        'label': 'Nex AGI',
+    },
+    {
+        'id': 'anyscale',
+        'label': 'AnyScale',
+    },
+    {
+        'id': 'confidential-ai',
+        'label': 'Confidential AI',
+    },
+    {
+        'id': 'cohere',
+        'label': 'Cohere',
+    },
+    {
+        'id': 'makora',
+        'label': 'Makora',
+    },
+    {
+        'id': 'pearl-research',
+        'label': 'Pearl Research',
+    },
+    {
+        'id': 'inferact',
+        'label': 'Inferact',
+    },
+    {
+        'id': 'kt',
+        'label': 'KT',
+    },
+    {
+        'id': 'aptos',
+        'label': 'Aptos Labs',
     },
     {
         'id': 'arnict',
@@ -319,8 +429,56 @@ const NANOGPT_PROVIDERS = [
         'label': 'DiscreteStack',
     },
     {
+        'id': 'mango',
+        'label': 'Mango Inference',
+    },
+    {
+        'id': 'asari',
+        'label': 'Asari AI',
+    },
+    {
+        'id': 'asari-flex',
+        'label': 'Asari AI Flex',
+    },
+    {
+        'id': 'cambrian',
+        'label': 'Cambrian',
+    },
+    {
+        'id': 'valfather',
+        'label': 'Valfather',
+    },
+    {
+        'id': 'qufas',
+        'label': 'Qufas AI',
+    },
+    {
+        'id': 'fiftyx',
+        'label': '50X',
+    },
+    {
         'id': 'primaera',
         'label': 'Prima Era',
+    },
+    {
+        'id': 'inworld',
+        'label': 'Inworld',
+    },
+    {
+        'id': 'routerhub',
+        'label': 'RouterHub',
+    },
+    {
+        'id': 'minima',
+        'label': 'Minima',
+    },
+    {
+        'id': 'openscale',
+        'label': 'OpenScale',
+    },
+    {
+        'id': 'empiriolabs',
+        'label': 'EmpirioLabs AI',
     },
     {
         'id': 'heabsy',
@@ -367,6 +525,10 @@ const NANOGPT_PROVIDERS = [
         'label': 'Inceptron',
     },
     {
+        'id': 'inference-net',
+        'label': 'InferenceNet',
+    },
+    {
         'id': 'mancer',
         'label': 'Mancer',
     },
@@ -391,8 +553,16 @@ const NANOGPT_PROVIDERS = [
         'label': 'MiniMax',
     },
     {
+        'id': 'mistral',
+        'label': 'Mistral',
+    },
+    {
         'id': 'modal',
         'label': 'Modal',
+    },
+    {
+        'id': 'modal-fast',
+        'label': 'Modal Fast',
     },
     {
         'id': 'modelrun',
@@ -405,6 +575,10 @@ const NANOGPT_PROVIDERS = [
     {
         'id': 'morph',
         'label': 'Morph',
+    },
+    {
+        'id': 'morph-fast',
+        'label': 'Morph Fast',
     },
     {
         'id': 'ncompass',
@@ -425,10 +599,6 @@ const NANOGPT_PROVIDERS = [
     {
         'id': 'neuralwatt-flex',
         'label': 'NeuralWatt Flex',
-    },
-    {
-        'id': 'nube',
-        'label': 'Nube',
     },
     {
         'id': 'tensorix',
@@ -467,8 +637,16 @@ const NANOGPT_PROVIDERS = [
         'label': 'Pareto Inference',
     },
     {
+        'id': 'ormiston',
+        'label': 'Ormiston Special Computing',
+    },
+    {
         'id': 'astorias',
         'label': 'Astorias',
+    },
+    {
+        'id': 'tokenwatt',
+        'label': 'TokenWatt',
     },
     {
         'id': 'phala',
@@ -477,6 +655,10 @@ const NANOGPT_PROVIDERS = [
     {
         'id': 'plubo',
         'label': 'Plubo AI',
+    },
+    {
+        'id': 'primalabs',
+        'label': 'PrimaLabs',
     },
     {
         'id': 'primeintellect',
@@ -519,6 +701,14 @@ const NANOGPT_PROVIDERS = [
         'label': 'Sail Research (Standard)',
     },
     {
+        'id': 'nodecode',
+        'label': 'Nodecode',
+    },
+    {
+        'id': 'lyber',
+        'label': 'Lyber',
+    },
+    {
         'id': 'sambanova',
         'label': 'SambaNova',
     },
@@ -537,10 +727,6 @@ const NANOGPT_PROVIDERS = [
     {
         'id': 'tencent',
         'label': 'Tencent Cloud',
-    },
-    {
-        'id': 'tenstorrent',
-        'label': 'Tenstorrent',
     },
     {
         'id': 'tinfoil',
@@ -1466,7 +1652,7 @@ async function downloadOllamaModel() {
         const serverUrl = textgen_settings.server_urls[textgen_types.OLLAMA];
 
         if (!serverUrl) {
-            toastr.info('Please connect to an Ollama server first.');
+            toastr.info(t`Please connect to an Ollama server first.`);
             return;
         }
 
@@ -1478,7 +1664,7 @@ async function downloadOllamaModel() {
             return;
         }
 
-        toastr.info('Download may take a while, please wait...', 'Working on it');
+        toastr.info(t`Download may take a while, please wait...`, 'Working on it');
 
         const response = await fetch('/api/backends/text-completions/ollama/download', {
             method: 'POST',
@@ -1494,11 +1680,11 @@ async function downloadOllamaModel() {
         }
 
         // Force refresh the model list
-        toastr.success('Download complete. Please select the model from the dropdown.');
+        toastr.success(t`Download complete. Please select the model from the dropdown.`);
         $('#api_button_textgenerationwebui').trigger('click');
     } catch (err) {
         console.error(err);
-        toastr.error('Failed to download Ollama model. Please try again.');
+        toastr.error(t`Failed to download Ollama model. Please try again.`);
     }
 }
 
@@ -1507,7 +1693,7 @@ async function downloadTabbyModel() {
         const serverUrl = textgen_settings.server_urls[textgen_types.TABBY];
 
         if (online_status === 'no_connection' || !serverUrl) {
-            toastr.info('Please connect to a TabbyAPI server first.');
+            toastr.info(t`Please connect to a TabbyAPI server first.`);
             return;
         }
 
@@ -1521,12 +1707,12 @@ async function downloadTabbyModel() {
 
         const repoId = downloadHtml.find('input[name="hf_repo_id"]').val().toString();
         if (!repoId) {
-            toastr.error('A HuggingFace repo ID must be provided. Skipping Download.');
+            toastr.error(t`A HuggingFace repo ID must be provided. Skipping Download.`);
             return;
         }
 
         if (repoId.split('/').length !== 2) {
-            toastr.error('A HuggingFace repo ID must be formatted as Author/Name. Please try again.');
+            toastr.error(t`A HuggingFace repo ID must be formatted as Author/Name. Please try again.`);
             return;
         }
 
@@ -1548,7 +1734,7 @@ async function downloadTabbyModel() {
         params.api_server = serverUrl;
         params.api_type = textgen_settings.type;
 
-        toastr.info('Downloading. Check the Tabby console for progress reports.');
+        toastr.info(t`Downloading. Check the Tabby console for progress reports.`);
 
         const response = await fetch('/api/backends/text-completions/tabby/download', {
             method: 'POST',
@@ -1557,16 +1743,16 @@ async function downloadTabbyModel() {
         });
 
         if (response.status === 403) {
-            toastr.error('The provided key has invalid permissions. Please use an admin key for downloading.');
+            toastr.error(t`The provided key has invalid permissions. Please use an admin key for downloading.`);
             return;
         } else if (!response.ok) {
             throw new Error(response.statusText);
         }
 
-        toastr.success('Download complete.');
+        toastr.success(t`Download complete.`);
     } catch (err) {
         console.error(err);
-        toastr.error('Failed to download HuggingFace model in TabbyAPI. Please try again.');
+        toastr.error(t`Failed to download HuggingFace model in TabbyAPI. Please try again.`);
     }
 }
 

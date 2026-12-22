@@ -96,7 +96,7 @@ npm run lint --prefix tests
 npm run test:unit --prefix tests
 ```
 
-Expect 432 unit tests in 20 suites to pass and lint to report 0 errors.
+Expect all unit tests to pass (828 at 1.20.1) and lint to report 0 errors.
 
 The e2e suite needs a running server, which the driver supplies:
 
@@ -104,13 +104,10 @@ The e2e suite needs a running server, which the driver supplies:
 echo "e2e ReasoningHiddenBlocks --workers=1" | node .claude/skills/run-sillytavern/driver.mjs
 ```
 
-Filter to the file you need. The full suite is 555 tests and each loads the whole
+Filter to the file you need. The full suite is 555+ tests and each loads the whole
 app (several seconds), so it takes 15+ minutes. To split it, run
 `e2e --shard=1/3 --workers=3` and so on, each with its own `--port` and `--dir`; nine
 workers at once saturated a 16-thread machine.
-
-Known failures at 285ab1c2a, also when run alone: three in
-`ReasoningHiddenBlocks.e2e.js` (lines 385, 668, 706).
 
 ## Run (human path)
 
@@ -137,3 +134,5 @@ Known failures at 285ab1c2a, also when run alone: three in
 - **`scripts/sync-contracts.sh --check` reports false drift on Windows** when git
   checked `contracts/` out with CRLF (`core.autocrlf=true`): it compares bytes.
   Confirm with `diff --strip-trailing-cr` before believing it.
+- **`console` shows `Preset undefined not found`** after `setup` on 1.20.1. It appears
+  without any change of yours and did not affect the flow above.

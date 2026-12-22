@@ -1314,10 +1314,12 @@ function normalizeBodyCycles(payload) {
 }
 
 /**
- * Read the world's [[BODY_CYCLES]] block, if any. Same enabled-but-inert carrier
- * convention as [[WORLD_CALENDAR]] and [[DICE_TABLES]]: entries with
- * `disable: true` are skipped, so the producer must emit the entry enabled and
- * keep it inert with `key: []` + `constant: false`.
+ * Read the [[BODY_CYCLES]] blocks of every active lorebook and merge their cycles
+ * (contracts/BODY_CYCLES.md §2). A character has one cycle: when an id repeats, the
+ * first in sorted-entries order wins. Same enabled-but-inert carrier convention as
+ * [[WORLD_CALENDAR]] and [[DICE_TABLES]]: entries with `disable: true` are skipped,
+ * so the producer must emit the entry enabled and keep it inert with `key: []` +
+ * `constant: false`.
  * @returns {Promise<BodyCycle[]>} normalised cycles; empty when absent/unusable
  */
 async function readWorldBodyCycles() {
@@ -1328,21 +1330,32 @@ async function readWorldBodyCycles() {
         warn('body cycles: could not read world info', e);
         return [];
     }
-    const entry = (Array.isArray(entries) ? entries : [])
-        .find(e => e && !e.disable && String(e.comment || '').includes(BODY_CYCLES_MARKER));
-    if (!entry) return [];
-    const payload = extractJsonObject(String(entry.content || ''));
-    if (!payload) {
-        log('body cycles: entry found but payload was unparseable');
-        return [];
+    const carriers = (Array.isArray(entries) ? entries : [])
+        .filter(e => e && !e.disable && String(e.comment || '').includes(BODY_CYCLES_MARKER));
+    /** @type {Map<string, BodyCycle>} */
+    const byId = new Map();
+    for (const entry of carriers) {
+        const book = entry.world || '';
+        const payload = extractJsonObject(String(entry.content || ''));
+        if (!payload) {
+            warn(`body cycles: unparseable payload in "${book}"; skipping that entry`);
+            continue;
+        }
+        const schema = Number(payload.schema) || 1;
+        if (schema > BODY_CYCLES_SCHEMA) {
+            // Forward-compatible (§5.1): read the schema-1 fields, ignore the rest.
+            // §5.2 lists what that costs; producers emit schema 1 until v2 lands here.
+            log(`body cycles: payload schema ${schema} > supported ${BODY_CYCLES_SCHEMA} in "${book}"; reading schema-1 fields only`);
+        }
+        for (const cycle of normalizeBodyCycles(payload)) {
+            if (byId.has(cycle.id)) {
+                warn(`body cycles: dropping a second cycle for "${cycle.id}" from "${book}"; the first one wins`);
+                continue;
+            }
+            byId.set(cycle.id, cycle);
+        }
     }
-    const schema = Number(payload.schema) || 1;
-    if (schema > BODY_CYCLES_SCHEMA) {
-        // Forward-compatible (§5.1): read the schema-1 fields, ignore the rest.
-        // §5.2 lists what that costs; producers emit schema 1 until v2 lands here.
-        log(`body cycles: payload schema ${schema} > supported ${BODY_CYCLES_SCHEMA}; reading schema-1 fields only`);
-    }
-    return normalizeBodyCycles(payload);
+    return [...byId.values()];
 }
 
 /**

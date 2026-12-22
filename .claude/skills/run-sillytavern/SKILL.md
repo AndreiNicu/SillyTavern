@@ -21,7 +21,8 @@ npm ci --no-audit --no-fund
 
 The second install supplies Playwright. The driver uses Playwright's Chromium if
 present, else installed Chrome or Edge, so no browser download is needed when one
-of those exists.
+of those exists. On Ubuntu 26.04, Playwright 1.56 has no matching build: set
+`PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64` when installing its Chromium.
 
 If this checkout has no `node_modules` and sits in a synced folder (OneDrive),
 install and run in a `git clone` elsewhere, and copy uncommitted changes over.
@@ -75,7 +76,9 @@ This takes about 20 seconds. It exits 1 at the first failing command and saves
 | `e2e [filter] [flags]` | the repo's Playwright suite |
 
 Flags: `--fresh` (wipe state), `--port N` (default 8123; N+1 is the mock),
-`--dir PATH`, `--headed`. State, `server.log` and `shots/` are in `--dir`, by default
+`--dir PATH`, `--headed`, `--startup-timeout SEC` (default 180; the first boot builds
+webpack) and `--ready-timeout SEC` (default 120; page load to `APP_READY`). Raise the last
+two on a slow or 1-vCPU host. State, `server.log` and `shots/` are in `--dir`, by default
 `<os tmpdir>/st-driver`. For parallel runs give each its own `--port` and `--dir`.
 
 ## Direct invocation
@@ -128,6 +131,8 @@ workers at once saturated a 16-thread machine.
 - **The Scene Tracker auto-scans every 3 AI messages** by default, so side requests
   can appear unprompted. The mock keeps separate queues so a scan cannot eat a
   queued chat `reply`; an unqueued side request gets `{}`.
+- **npc-memory summarises every 4 messages**, several requests per NPC. They are side
+  requests too, so `side-reply` answers them; `{}` stores nothing.
 - **Cycles and calendar are seeded once per chat.** After changing a world, open a
   new chat (`char <name>`) or the old seed stays.
 - **No cycle phase without a Day.** Set `#wf_scene_day` first.

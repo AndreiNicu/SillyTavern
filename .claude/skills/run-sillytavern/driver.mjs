@@ -3,7 +3,8 @@
 // Reads one command per line from stdin (or a file argument), runs them in
 // order, tears everything down on EOF. Run `help` for the command list.
 //
-//   node .claude/skills/run-sillytavern/driver.mjs [--fresh] [--headed] [--port N] [--dir PATH] [script-file]
+//   node .claude/skills/run-sillytavern/driver.mjs [--fresh] [--headed] [--port N] [--dir PATH]
+//        [--startup-timeout SEC] [--ready-timeout SEC] [script-file]
 //
 // Never touches ./data or ./config.yaml: all state lives in --dir.
 import fs from 'node:fs';
@@ -30,8 +31,22 @@ const { values: opts, positionals } = parseArgs({
         headed: { type: 'boolean', default: false },
         port: { type: 'string', default: '8123' },
         dir: { type: 'string', default: path.join(os.tmpdir(), 'st-driver') },
+        'startup-timeout': { type: 'string', default: '180' },
+        'ready-timeout': { type: 'string', default: '120' },
     },
 });
+/** A flag given in seconds, as milliseconds. */
+function timeoutMs(name) {
+    const sec = Number(opts[name]);
+    if (!(sec > 0)) {
+        console.error(`--${name} needs a positive number of seconds, got "${opts[name]}"`);
+        process.exit(1);
+    }
+    return sec * 1000;
+}
+
+const STARTUP_TIMEOUT = timeoutMs('startup-timeout'); // server answers (cold webpack build)
+const READY_TIMEOUT = timeoutMs('ready-timeout'); // page reaches APP_READY
 const PORT = Number(opts.port);
 const MOCK_PORT = PORT + 1;
 const DIR = path.resolve(opts.dir);
@@ -44,12 +59,19 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
 
 /* ------------------------------ mock LLM -------------------------------- */
 
-// Main generations and side-LLM calls (scene scan, key moments, WI filter) get
+// Main generations and side-LLM calls (scene scan, key moments, WI filter, memory) get
 // separate queues: a background auto-scan would otherwise eat a queued chat reply.
-// Side calls are recognisable as a single user message.
+// Side calls are recognisable as a single user message, except npc-memory without a
+// summary profile: that goes through generateRaw() as [system, user], and is known by
+// the system prompt in npc-memory/summarize.js (requestLLM).
 const requests = { main: [], side: [] };
 const replies = { main: [], side: [] };
-const kindOf = body => (body.messages?.length === 1 && body.messages[0].role === 'user' ? 'side' : 'main');
+const MEMORY_SYSTEM = /^You write terse, factual memory notes\b/;
+const kindOf = ({ messages: m = [] }) => {
+    const single = m.length === 1 && m[0].role === 'user';
+    const memory = m.length === 2 && m[0].role === 'system' && MEMORY_SYSTEM.test(m[0].content);
+    return single || memory ? 'side' : 'main';
+};
 const SIDE_DEFAULT = '{}';
 const DEFAULT_REPLY = 'Mock reply: the fire crackles and nobody says anything for a while.';
 
@@ -107,13 +129,13 @@ async function startServer() {
         '--configPath', path.join(DIR, 'config.yaml'), '--dataRoot', path.join(DIR, 'data'),
     ], { cwd: ROOT, stdio: ['ignore', fd, fd] });
     fs.closeSync(fd);
-    const deadline = Date.now() + 90_000;
+    const deadline = Date.now() + STARTUP_TIMEOUT;
     while (Date.now() < deadline) {
         if (server.exitCode !== null) break;
         if (await fetch(BASE).then(r => r.ok, () => false)) return;
         await wait(200);
     }
-    throw new Error(`server did not come up; tail of ${logFile}:\n${fs.readFileSync(logFile, 'utf8').slice(-2000)}`);
+    throw new Error(`server did not come up (--startup-timeout ${opts['startup-timeout']}s); tail of ${logFile}:\n${fs.readFileSync(logFile, 'utf8').slice(-2000)}`);
 }
 
 async function launchBrowser() {
@@ -138,19 +160,19 @@ async function launchBrowser() {
 }
 
 async function openApp() {
-    await page.goto(BASE);
+    const deadline = Date.now() + READY_TIMEOUT;
+    await page.goto(BASE, { timeout: READY_TIMEOUT });
     // The preloader going away is NOT readiness: on a fresh data root the persona
     // popup opens after that and blocks the rest of init. APP_READY is the signal
     // (it re-fires for late listeners), so watch for both.
-    await page.waitForFunction(() => globalThis.SillyTavern?.getContext, null, { timeout: 60_000 });
+    await page.waitForFunction(() => globalThis.SillyTavern?.getContext, null, { timeout: Math.max(1, deadline - Date.now()) });
     await page.evaluate(() => {
         const { eventSource, eventTypes } = SillyTavern.getContext();
         eventSource.on(eventTypes.APP_READY, () => { globalThis.__driverReady = true; });
     });
     const onboarding = page.locator('dialog[open]:has(.onboarding)');
-    const deadline = Date.now() + 60_000;
     while (!await page.evaluate(() => globalThis.__driverReady === true)) {
-        if (Date.now() > deadline) throw new Error('app never reached APP_READY');
+        if (Date.now() > deadline) throw new Error(`app never reached APP_READY (--ready-timeout ${opts['ready-timeout']}s)`);
         if (await onboarding.isVisible()) {
             await onboarding.locator('.popup-button-ok').click();
             await onboarding.waitFor({ state: 'detached' });

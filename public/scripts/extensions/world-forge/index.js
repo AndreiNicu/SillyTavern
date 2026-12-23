@@ -792,22 +792,23 @@ function cyclePhaseFor(cycle, cycleDay) {
 // The world's cast as a name → npc id lookup, built from the [[NPC_MANIFEST]]
 // carrier(s) on chat load (refreshWorldCast). Cached because the scene block is
 // built synchronously. Empty until loaded, or when the world has no manifest.
-/** @type {Map<string, string>} lowercased display name / alias → npc id */
+/** @type {Map<string, string>} lowercased display name / alias → npc id ('' when several npcs share it) */
 let worldCastIds = new Map();
 
 /**
  * The stable npc id (MEMORY_CONTRACT §4) a roster name refers to: the id of the
- * first manifest npc whose display name or alias equals it (case-insensitive),
- * else the slug of the name itself. The same resolution npc-memory applies to
+ * manifest npc whose display name, or failing that alias, equals it
+ * (case-insensitive), else the slug of the name itself. A name several npcs
+ * share (a family surname) identifies nobody. The same resolution npc-memory applies to
  * the scene roster (`resolveNameToId`), so a character's cycle and memory always
  * agree on who they are.
  * @param {string} name
- * @returns {string} '' for an empty name
+ * @returns {string} '' for an empty or shared name
  */
 function npcIdForName(name) {
     const who = String(name || '').trim();
     if (!who) return '';
-    return worldCastIds.get(who.toLowerCase()) || slugifyName(who);
+    return worldCastIds.get(who.toLowerCase()) ?? slugifyName(who);
 }
 
 /**
@@ -1409,9 +1410,9 @@ async function maybeSeedBodyCyclesFromWorld() {
 
 /**
  * Rebuild the name → npc id lookup (`worldCastIds`) from the world's
- * [[NPC_MANIFEST]] cast. Display names and aliases both map to the id; the
- * first npc to claim a name keeps it, the same precedence as npc-memory's
- * `resolveNameToId`. Never throws.
+ * [[NPC_MANIFEST]] cast. Display names outrank aliases, and a name several npcs
+ * share maps to '', the same rule as npc-memory's `resolveNameToId`; keep the
+ * two in step. Never throws.
  * @returns {Promise<{id: string, displayName: string, aliases: string[]}[]>} the records read
  */
 async function refreshWorldCast() {
@@ -1419,14 +1420,17 @@ async function refreshWorldCast() {
     const records = await readWorldNpcRecords();
     // A slow read for a chat we have since left must not overwrite the new one's cast.
     if (getCurrentChatId() !== chatId) return records;
-    const ids = new Map();
-    for (const r of records) {
-        for (const n of [r.displayName, ...r.aliases]) {
-            const key = String(n || '').trim().toLowerCase();
-            if (key && !ids.has(key)) ids.set(key, r.id);
+    const collect = namesOf => {
+        const ids = new Map();
+        for (const r of records) {
+            for (const n of namesOf(r)) {
+                const key = String(n || '').trim().toLowerCase();
+                if (key) ids.set(key, ids.has(key) && ids.get(key) !== r.id ? '' : r.id);
+            }
         }
-    }
-    worldCastIds = ids;
+        return ids;
+    };
+    worldCastIds = new Map([...collect(r => r.aliases), ...collect(r => [r.displayName])]);
     return records;
 }
 

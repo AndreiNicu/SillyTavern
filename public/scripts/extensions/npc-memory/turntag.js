@@ -67,22 +67,40 @@ export function hasTag(text) {
     return TAG_RE.test(String(text ?? ''));
 }
 
+/** Comparison form of a name: trimmed, lowercased. */
+const nameKey = (name) => String(name ?? '').trim().toLowerCase();
+
+/**
+ * Of the given records, the ones a name refers to. An exact `displayName`
+ * outranks an alias, so a character called "Anna" keeps that name even when
+ * another lists it as an alias. More than one result means the name is shared
+ * (a family surname, a job title) and identifies nobody.
+ * @param {string} key  A `nameKey()` value.
+ * @param {Array<{displayName?: string, aliases?: string[]}>} records
+ * @returns {Array<object>}
+ */
+function recordsNamed(key, records) {
+    const byDisplayName = records.filter(r => nameKey(r.displayName) === key);
+    if (byDisplayName.length > 0) return byDisplayName;
+    return records.filter(r => (r.aliases ?? []).some(a => nameKey(a) === key));
+}
+
 /**
  * Resolve a speaker/display name to a manifest id (via displayName/aliases,
- * else the slug rule so it aligns with a manifest using the same name).
+ * else the slug rule so it aligns with a manifest using the same name). A name
+ * several NPCs share resolves to '' rather than to whichever is listed first.
+ * The World-Forge Scene Tracker (`npcIdForName`) follows the same rule; keep
+ * the two in step.
  * @param {string} name
  * @param {import('./manifest-reader.js').NpcMemoryIndex} index
- * @returns {string}
+ * @returns {string} '' for an empty or shared name.
  */
 export function resolveNameToId(name, index) {
-    const n = String(name ?? '').trim();
-    if (!n) return '';
-    const lower = n.toLowerCase();
-    for (const rec of index?.byId?.values?.() ?? []) {
-        if (rec.displayName?.toLowerCase() === lower) return rec.id;
-        if ((rec.aliases ?? []).some(a => String(a).toLowerCase() === lower)) return rec.id;
-    }
-    return slugify(n);
+    const key = nameKey(name);
+    if (!key) return '';
+    const matches = recordsNamed(key, [...(index?.byId?.values?.() ?? [])]);
+    if (matches.length > 1) return '';
+    return matches.length === 1 ? matches[0].id : slugify(name);
 }
 
 /**
@@ -111,7 +129,7 @@ export function inferTag(message, index, personaAliases, presentIds) {
     if (index?.byId?.has?.(speakerId)) {
         actors = [speakerId];
     } else {
-        actors = detectActorsInText(text, index, presentIds);
+        actors = detectActorsInText(text, index, presentIds, personaAliases);
     }
 
     const withUser = aliasInText(text, personaAliases) || addressesUser(text);
@@ -159,21 +177,43 @@ function aliasInText(text, aliases) {
 /**
  * Detect which roster NPCs are mentioned (by displayName or alias) in the text.
  * Used for actor inference when the speaker isn't itself an NPC.
+ *
+ * Names are matched longest first and each match is consumed, so the "Wilson"
+ * in "Jerry Wilson" is not also read as another Wilson's alias. This runs over
+ * the whole cast, before `presentIds` applies: an off-scene NPC's full name must
+ * not be read as the shared surname of someone who is in the scene. A name that
+ * still fits several eligible NPCs credits none of them.
  * @param {string} text
  * @param {import('./manifest-reader.js').NpcMemoryIndex} index
  * @param {Set<string>|null} [presentIds]  When given (non-empty), only NPCs in
  *   this set are eligible — a stray mention of an off-scene NPC's name (e.g. in
  *   flavor text or dialogue about them) must not credit them with acting.
+ * @param {string[]} [personaAliases]  {{user}}'s names. They take part in the
+ *   matching, since {{user}} may share a surname with an NPC, but are never
+ *   returned.
  * @returns {string[]} matched NPC ids, in roster order.
  */
-export function detectActorsInText(text, index, presentIds) {
-    const out = [];
-    for (const rec of index?.byId?.values?.() ?? []) {
-        if (presentIds && presentIds.size > 0 && !presentIds.has(rec.id)) continue;
-        const needles = [rec.displayName, ...(rec.aliases ?? [])];
-        if (needles.some(n => wordInText(text, n))) out.push(rec.id);
+export function detectActorsInText(text, index, presentIds, personaAliases) {
+    const cast = [...(index?.byId?.values?.() ?? [])];
+    const persona = { aliases: personaAliases ?? [] };
+    const everyone = [...cast, persona];
+    const scoped = !!presentIds && presentIds.size > 0;
+    const eligible = everyone.filter(r => r === persona || !scoped || presentIds.has(r.id));
+
+    const names = new Set(everyone.flatMap(r => [r.displayName, ...(r.aliases ?? [])]).map(nameKey).filter(Boolean));
+    const longestFirst = [...names].sort((a, b) => b.length - a.length);
+
+    const found = new Set();
+    let rest = String(text ?? '');
+    for (const name of longestFirst) {
+        const re = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegex(name)}(?![\\p{L}\\p{N}_])`, 'giu');
+        const remaining = rest.replace(re, '\n'); // no name spans a line break
+        if (remaining === rest) continue;
+        rest = remaining;
+        const matches = recordsNamed(name, eligible);
+        if (matches.length === 1) found.add(matches[0]);
     }
-    return out;
+    return cast.filter(r => found.has(r)).map(r => r.id);
 }
 
 /**

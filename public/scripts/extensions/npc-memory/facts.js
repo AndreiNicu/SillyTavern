@@ -9,6 +9,12 @@ const EMPTY_WORDS = /^(?:none|null|nil|undefined|nothing|n\/?a)$/i;
 /** A Markdown code fence on its own line, with or without a language. */
 const FENCE_LINE = /^\s*(?:```|~~~)\s*\w*\s*$/;
 
+/** Text without the punctuation around it. */
+const bare = text => text.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+
+/** Longest line still taken for one fact; they are asked for as short lines. */
+const MAX_FACT_LEN = 500;
+
 /** Drop code-fence lines, keeping what they wrap. */
 function stripFences(text) {
     return String(text ?? '').split('\n').filter(l => !FENCE_LINE.test(l)).join('\n').trim();
@@ -25,14 +31,16 @@ function isEmptyJson(value) {
  * True when a reply carries no content: blank, punctuation only, a "nothing"
  * word (`NONE`, `null`, `N/A`), or JSON with nothing in it (`{}`,
  * `{"facts": []}`). Models in a JSON-biased mode send these instead of the
- * `NONE` they were asked for.
+ * `NONE` they were asked for. A reply that opens with such a word on a line of
+ * its own is empty too: what follows is commentary or a runaway model.
  * @param {string} text
  * @returns {boolean}
  */
 export function isEmptyReply(text) {
     const s = stripFences(text);
-    const words = s.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+    const words = bare(s);
     if (!words || EMPTY_WORDS.test(words)) return true;
+    if (EMPTY_WORDS.test(bare(s.split('\n')[0]))) return true;
     if (!/^[{[]/.test(s)) return false;
     try {
         return isEmptyJson(JSON.parse(s));
@@ -41,12 +49,51 @@ export function isEmptyReply(text) {
     }
 }
 
+/** The same stretch of words three times in a row, with or without punctuation between. */
+const REPEATED_PHRASE = /(?<![\p{L}\p{N}])([\p{L}\p{N}].{10,200}?)(?:[\s\p{P}]+\1){2}(?![\p{L}\p{N}])/u;
+
 /**
- * Parse an LLM list response into clean fact lines.
+ * True when a model got stuck repeating itself.
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function isLooping(text) {
+    const s = String(text ?? '');
+    if (REPEATED_PHRASE.test(s.toLowerCase())) return true;
+    const counts = new Map();
+    for (const sentence of s.toLowerCase().split(/[.!?。！？]+/)) {
+        const key = sentence.trim();
+        if (key.length < 12) continue; // "No. No. No." is dialogue
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+        if (counts.get(key) >= 3) return true;
+    }
+    return false;
+}
+
+/**
+ * True for a line no fact looks like: far too long, or a loop.
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function isRunaway(text) {
+    return String(text ?? '').length > MAX_FACT_LEN || isLooping(text);
+}
+
+/**
+ * Parse an LLM list response into clean fact lines, without runaway ones.
  * @param {string} text
  * @returns {string[]}
  */
 export function parseFacts(text) {
+    return parseLines(text).filter(l => !isRunaway(l));
+}
+
+/**
+ * Parse an LLM list response into clean lines.
+ * @param {string} text
+ * @returns {string[]}
+ */
+export function parseLines(text) {
     if (isEmptyReply(text)) return [];
     return stripFences(text).split('\n')
         .map(l => l.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim())

@@ -70,6 +70,17 @@ describe('retrying', () => {
         expect(rec.longTerm).toHaveLength(1);
         expect(rec.events[0].summarized).toBe(true);
     });
+    test('a reply that is only a loop is retried, not stored', async () => {
+        const loop = 'He moved as though through water. '.repeat(4);
+        const rec = capture();
+        await run({ recap: loop, extract: loop });
+        expect(rec.events[0].summarized).toBe(false);
+        expect(rec.longTerm).toHaveLength(0);
+        await run({ extract: 'Anna promised to wait.' });
+        expect(rec.slots.lastWithUser?.summary ?? rec.slots.lastAlone?.summary).toBe('Anna waited.');
+        expect(rec.longTerm).toHaveLength(1);
+        expect(rec.events[0].summarized).toBe(true);
+    });
     test('events are given up on after three failed passes', async () => {
         const rec = capture();
         for (let i = 0; i < 5; i++) await run({ recap: down, extract: down });

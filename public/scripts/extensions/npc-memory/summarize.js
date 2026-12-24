@@ -14,7 +14,7 @@
  */
 
 import { allRecords, addLongTerm, isErrorNotice } from './store.js';
-import { isEmptyReply, parseFacts } from './facts.js';
+import { isEmptyReply, isLooping, isRunaway, parseFacts, parseLines } from './facts.js';
 import { dlog } from './debug.js';
 
 const LOG = '[npc-memory]';
@@ -85,7 +85,7 @@ async function summarizeRecord(rec, ctx, settings, personaName, isCurrent) {
         const prev = prevSlot?.kind === 'llm' ? prevSlot.summary : '';
         const summary = await callSummary(ctx, rec.displayName, prev, evs, label, settings, who);
         if (!isCurrent()) return done;
-        if (summary) {
+        if (summary && !isLooping(summary)) {
             const last = evs[evs.length - 1];
             rec.slots[slotKey] = {
                 ts: last.ts, summary, scene: last.scene, location: last.location,
@@ -147,11 +147,11 @@ async function mergeOldLongTerm(rec, ctx, settings, who, isCurrent) {
         'Drop only what a later memory repeats or replaces, and add nothing new. Keep the order. ' +
         'One short, self-contained line each, past tense, no bullets, no preamble.\n\n' +
         old.map(e => `- ${e.text}`).join('\n');
-    const merged = parseFacts(await requestLLM(ctx, settings, prompt, Math.max(summaryTokens(settings), 1024), rec.displayName));
+    const merged = parseLines(await requestLLM(ctx, settings, prompt, Math.max(summaryTokens(settings), 1024), rec.displayName));
     if (!isCurrent()) return;
     // Too few lines means a cut-off or lazy reply; the user may also have deleted
     // some of these in the memory manager meanwhile.
-    const plausible = merged.length >= Math.ceil(old.length / 4) && merged.length < old.length;
+    const plausible = merged.length >= Math.ceil(old.length / 4) && merged.length < old.length && !merged.some(isRunaway);
     if (!plausible || !old.every((e, i) => rec.longTerm[i] === e)) {
         dlog('long-term merge: skipped', { id: rec.id, from: old.length, to: merged.length });
         return;
@@ -162,22 +162,24 @@ async function mergeOldLongTerm(rec, ctx, settings, who, isCurrent) {
 }
 
 /**
- * Remove memories poisoned by a prior failed summary (a provider error notice or
- * an empty reply such as `{}` stored as content). Drops such long-term facts and
+ * Remove memories poisoned by a prior failed summary (a provider error notice,
+ * an empty reply such as `{}`, or a repetition loop stored as content). Drops such long-term facts and
  * clears any slot whose summary is one, so the next summary pass can repopulate it cleanly.
  * @param {import('./store.js').NpcRecord} rec
  */
 function scrubNoise(rec) {
     const isNoise = text => isErrorNotice(text) || isEmptyReply(text);
     if (Array.isArray(rec.longTerm)) {
-        const kept = rec.longTerm.filter(e => !isNoise(e?.text));
+        const kept = rec.longTerm.filter(e => !isNoise(e?.text) && !isRunaway(e?.text));
         if (kept.length !== rec.longTerm.length) {
             dlog('scrub: dropped poisoned long-term', { id: rec.id, removed: rec.longTerm.length - kept.length });
             rec.longTerm = kept;
         }
     }
     for (const key of ['lastWithUser', 'lastAlone']) {
-        if (rec.slots?.[key] && isNoise(rec.slots[key].summary)) {
+        const slot = rec.slots?.[key];
+        // Snippets are quoted from the chat, where a repeated line can be real.
+        if (slot && (isNoise(slot.summary) || (slot.kind === 'llm' && isLooping(slot.summary)))) {
             dlog('scrub: cleared poisoned slot', { id: rec.id, slot: key });
             rec.slots[key] = null;
         }
@@ -202,7 +204,7 @@ async function callSummary(ctx, name, prev, evs, label, settings, who) {
 /**
  * Extract new, durable long-term facts/moments from the events. Returns an array
  * of one-line memory strings (empty when the model found none), or null when the
- * request failed.
+ * request failed or the reply was nothing but runaway lines.
  */
 async function extractLongTerm(ctx, name, existing, evs, who, settings) {
     const lines = evs.map(e => `- ${e.text}`).join('\n');
@@ -224,7 +226,9 @@ async function extractLongTerm(ctx, name, existing, evs, who, settings) {
         'Output each as its own short, self-contained line in past tense (no bullets, no preamble). ' +
         'If there is nothing genuinely significant and new, reply with exactly: NONE';
     const out = await requestLLM(ctx, settings, `${instruction}\n\n${known}Events (oldest first):\n${lines}`, summaryTokens(settings), name);
-    return out === null ? null : parseFacts(out);
+    if (out === null) return null;
+    const facts = parseFacts(out);
+    return facts.length || !parseLines(out).length ? facts : null;
 }
 
 function summaryTokens(settings) {

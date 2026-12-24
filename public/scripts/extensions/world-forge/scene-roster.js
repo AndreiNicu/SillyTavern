@@ -152,6 +152,37 @@ export function locationChanged(before, after) {
     return old.size > 0 && now.length > 0 && !now.some(w => old.has(w));
 }
 
+const NUMBER_WORDS = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, couple: 2, few: 5, several: 7 };
+const UNIT_DAYS = { day: 1, night: 1, week: 7, fortnight: 14, month: 31, year: 366 };
+const AMOUNT = `(\\d{1,3}|${Object.keys(NUMBER_WORDS).join('|')})(?: of)?(?: more| long| full| whole)?[ -](${Object.keys(UNIT_DAYS).join('|')})s?`;
+const TIME_SKIP = new RegExp(`\\b${AMOUNT} (?:later|after|pass|go by|went by|(?:(?:have|had|has) )?(?:passed|gone by))\\b|\\b(?:after|over the (?:next|following)) ${AMOUNT}\\b`, 'g');
+/** "The next week was quiet", not "my exam is next week" or "sometime in the next month". */
+const NEXT_UNIT = /(?<!\b(?:in|within|for) )\bthe (?:next|following) (week|month|year)\b/g;
+/** People talk about other days far more often than they skip to them. */
+const SPEECH = /"[^"\n]*"|“[^”\n]*”|«[^»\n]*»/g;
+const OVERNIGHT = /\b(?:next|following) (?:day|morning|afternoon|evening|night)\b/g;
+
+/**
+ * How many days to add for a scan. Small side LLMs report jumps of several days
+ * on a morning walk, so more than one day needs a skip of that length in the
+ * narration. The phrases are English; other languages get at most a day per scan.
+ * @param {any} claimed  The side LLM's `dayAdvance`.
+ * @param {string} newText  The messages no earlier scan has read.
+ * @returns {number}
+ */
+export function plausibleDayAdvance(claimed, newText) {
+    const days = Math.round(Number(claimed));
+    if (!Number.isFinite(days) || days <= 0 || !String(newText ?? '').trim()) return 0;
+    const text = String(newText).replace(SPEECH, '"').toLowerCase().replace(/\s+/g, ' ');
+    let stated = [...text.matchAll(OVERNIGHT)].length;
+    for (const [, unit] of text.matchAll(NEXT_UNIT)) stated += UNIT_DAYS[unit];
+    for (const [, n1, unit1, n2, unit2] of text.matchAll(TIME_SKIP)) {
+        const amount = n1 ?? n2;
+        stated += (NUMBER_WORDS[amount] ?? Number(amount)) * UNIT_DAYS[unit1 ?? unit2];
+    }
+    return Math.min(days, Math.max(1, stated));
+}
+
 /**
  * Prompt lines naming the player and the world's cast, so the side LLM uses
  * their real names. Empty when neither is known.

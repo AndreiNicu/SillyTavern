@@ -1,5 +1,5 @@
 import { describe, test, expect } from '@jest/globals';
-import { SCENE_ABSENCE_GRACE, applyScanToRoster, buildCastIds, castPromptLines, locationChanged } from '../public/scripts/extensions/world-forge/scene-roster.js';
+import { SCENE_ABSENCE_GRACE, applyScanToRoster, buildCastIds, castPromptLines, locationChanged, plausibleDayAdvance } from '../public/scripts/extensions/world-forge/scene-roster.js';
 
 const npcs = [
     ['anna_johansson', 'Anna Johansson', 'Anna', 'mom', 'Johansson'],
@@ -190,4 +190,33 @@ test('castPromptLines names the player and the cast, or nothing', () => {
     expect(text).toContain('"Andrei"');
     expect(text).toContain('Christine Johnson');
     expect(castPromptLines(context({ npcs: [], userName: '' }))).toEqual([]);
+});
+
+test('plausibleDayAdvance needs a skip of that length in the new text', () => {
+    for (const [claimed, text, expected] of [
+        [0, 'Three days later, Anna calls.', 0],
+        [-2, 'Anna waits.', 0],
+        ['x', 'Anna waits.', 0],
+        [2, '', 0],
+        [6, 'They walk to the garage in the morning sun.', 1],
+        [1, 'Anna wakes to birdsong.', 1],
+        [3, 'Three days later, Anna calls.', 3],
+        [14, 'Three days later, Anna calls.', 3],
+        [2, 'The next morning she left. The following day he did too.', 2],
+        [14, 'After two weeks, Anna calls.', 14],
+        [10, 'A couple of days\npassed.', 2],
+        [7, 'The next week was quiet.', 7],
+        [5, '5 days later', 5],
+        [3, 'Three days had passed.', 3],
+        [3, 'Three days have gone by.', 3],
+        [14, 'Over the next two weeks, the house fell quiet.', 14],
+        [31, 'The following month brought rain.', 31],
+        [7, 'My exam is next week.', 1],
+        [31, 'Rent is due next month.', 1],
+        [7, 'He would decide in the next week.', 1],
+        [14, 'Over the past two weeks, things have been tough.', 1],
+        [366, 'She has lived here for over a year.', 1],
+        [7, 'Anna sighs. "Three weeks later he called me." She looks away.', 1],
+        [3, '“See you!” Three days later, Anna calls. “Hi.”', 3],
+    ]) expect([claimed, text, plausibleDayAdvance(claimed, text)]).toEqual([claimed, text, expected]);
 });

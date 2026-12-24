@@ -1,17 +1,29 @@
 /**
- * Event capture for the NPC Memory consumer (contract §6, §7.3).
+ * Event capture for the NPC Memory consumer (contract §6, §7.3), in two steps:
  *
- * On each finalized character message: parse the turn tag (or synthesize an
- * `inferred` one), record an event per actor into the store, then strip the tag
- * from the stored message so it never re-enters the model context.
+ * 1. `captureFromMessage`, when a reply arrives: parse the turn tag (or
+ *    synthesize an `inferred` one), keep the result on the message, and strip
+ *    the tag so it never re-enters the model context.
+ * 2. `commitCaptured`, once the story has moved past the reply: record an event
+ *    per actor into the store. Until then the user may still swipe it away.
+ *
+ * The result sits in `message.extra`, which SillyTavern keeps per swipe, so the
+ * swipe the user continues from brings its own.
  */
 
 import { parseTag, inferTag, resolveActors, stripTags, hasTag } from './turntag.js';
 import { stripReasoning, looksLikeReasoning } from './reasoning.js';
-import { recordEvent, isErrorNotice } from './store.js';
+import { recordEvent, isErrorNotice, isCommitted, markCommitted, dropInactive } from './store.js';
 import { dlog } from './debug.js';
 
 const LOG = '[npc-memory]';
+/** How many trailing messages a commit looks at; older ones were settled long ago. */
+const COMMIT_WINDOW = 20;
+
+const newKey = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
+/** The reply as memory stores it: no reasoning, no turn tag. */
+const cleanProse = message => stripTags(stripReasoning(String(message.mes ?? '')));
 
 /**
  * Why a reply must not become a memory, or '' when it is fine.
@@ -26,7 +38,8 @@ function unusableReason(prose) {
 }
 
 /**
- * Capture from a single chat message by index.
+ * Read a single chat message by index and keep the result on it for
+ * `commitCaptured`. Nothing reaches the store yet.
  *
  * @param {number} messageId
  * @param {import('./manifest-reader.js').NpcMemoryIndex} index
@@ -45,11 +58,12 @@ export function captureFromMessage(messageId, index, settings, ctx, force = fals
     if (!message || message.is_user || message.is_system) return null;
 
     // Guard against re-capturing the same swipe (CHARACTER_MESSAGE_RENDERED can
-    // fire on re-render/scroll). A new swipe has a different id and re-captures.
-    // `force` (rescan) bypasses the guard.
+    // fire on re-render/scroll), unless continuing it brought a new tag. A new
+    // swipe has a different id and re-captures. `force` (rescan) bypasses the guard.
     message.extra = message.extra || {};
     const swipeKey = typeof message.swipe_id === 'number' ? message.swipe_id : 0;
-    if (!force && message.extra.npcmem_cap === swipeKey) return null;
+    const sameSwipe = message.extra.npcmem_cap === swipeKey;
+    if (!force && sameSwipe && !hasTag(String(message.mes ?? ''))) return null;
     message.extra.npcmem_cap = swipeKey;
 
     const text = String(message.mes ?? '');
@@ -60,7 +74,7 @@ export function captureFromMessage(messageId, index, settings, ctx, force = fals
     if (problem) {
         console.warn(`${LOG} message ${messageId} not stored in memory: ${problem}.`);
         // Continuing the message may still turn it into a real reply.
-        delete message.extra.npcmem_cap;
+        forgetCapture(message);
         stripStoredTags(message, text, settings, ctx);
         return null;
     }
@@ -97,22 +111,59 @@ export function captureFromMessage(messageId, index, settings, ctx, force = fals
         dlog('capture: no resolvable actor for message', messageId);
     }
 
-    const ts = Date.parse(message.send_date) || Date.now();
-    for (const id of actors) {
-        recordEvent(id, {
-            ts,
-            withUser: !!tag.withUser,
-            scene: tag.scene,
-            location: tag.location,
-            text: prose,
-            source: tag.src,
-        }, { displayName: index.byId.get(id)?.displayName });
-    }
+    message.extra.npcmem = {
+        key: (sameSwipe && message.extra.npcmem?.key) || newKey(),
+        actors, withUser: !!tag.withUser, scene: tag.scene, location: tag.location, source: tag.src,
+    };
 
     stripStoredTags(message, text, settings, ctx);
 
     dlog('capture', { messageId, actors, withUser: !!tag.withUser, scene: tag.scene, src: tag.src });
     return { actors, withUser: !!tag.withUser, scene: tag.scene, source: tag.src };
+}
+
+/** Drop what was read from a message, before its text is replaced by a new swipe. */
+export function forgetCapture(message) {
+    delete message?.extra?.npcmem;
+    delete message?.extra?.npcmem_cap;
+}
+
+/**
+ * Record the captured replies before `end` that are not in the store yet, and
+ * take back pending events of replies that were swiped away or deleted since.
+ *
+ * @param {object[]} chat
+ * @param {import('./manifest-reader.js').NpcMemoryIndex} index
+ * @param {number} end      Index of the first message the story has not moved past.
+ * @param {number} [start]  First message to look at.
+ * @returns {number} how many messages were recorded for at least one NPC.
+ */
+export function commitCaptured(chat, index, end, start = end - COMMIT_WINDOW) {
+    dropInactive(new Set(chat.map(m => m?.extra?.npcmem?.key).filter(Boolean)));
+
+    let recorded = 0;
+    for (let i = Math.max(0, start); i < Math.min(end, chat.length); i++) {
+        const message = chat[i];
+        const captured = message?.extra?.npcmem;
+        if (!captured?.key || message.is_user || isCommitted(captured.key)) continue;
+        // Read now rather than at capture: the user may have edited the reply.
+        const text = cleanProse(message);
+        if (unusableReason(text)) continue;
+        for (const id of captured.actors) {
+            recordEvent(id, {
+                key: captured.key,
+                ts: Date.parse(message.send_date) || Date.now(),
+                withUser: captured.withUser,
+                scene: captured.scene,
+                location: captured.location,
+                text,
+                source: captured.source,
+            }, { displayName: index.byId.get(id)?.displayName });
+        }
+        markCommitted(captured.key);
+        if (captured.actors.length) recorded++;
+    }
+    return recorded;
 }
 
 /**

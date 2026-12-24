@@ -175,6 +175,8 @@ Examples: ["Alice"]   ["Alice","Bob"]   ["Bubbles"]   []`;
 // e.g. the World Forge sample director card ships tagged 'world-director' and
 // 'npc-controller'.
 const DIRECTOR_TAG_NAMES = ['director', 'npc', 'world-director', 'world director', 'npc-controller', 'npc controller'];
+/** The unambiguous ones, also trusted when only the card file carries them ("npc" is a common tag on ordinary cards). */
+const EMBEDDED_DIRECTOR_TAG_NAMES = DIRECTOR_TAG_NAMES.filter(name => name !== 'director' && name !== 'npc');
 
 export const group_generation_mode = {
     SWAP: 0,
@@ -1511,12 +1513,15 @@ function activateNaturalOrder(members, input, lastMessage, allowSelfResponses, i
 }
 
 /**
- * Returns true if the character is tagged as a Director / NPC host card.
+ * Returns true if the character is tagged as a Director / NPC host card, either
+ * in SillyTavern or in the card file (whose tags are not always imported).
  * @param {object} character Character object
  * @returns {boolean}
  */
 export function isDirectorCharacter(character) {
     if (!character?.avatar) return false;
+    const cardTags = [character.data?.tags, character.tags].flatMap(t => Array.isArray(t) ? t : []);
+    if (cardTags.some(t => EMBEDDED_DIRECTOR_TAG_NAMES.some(name => equalsIgnoreCaseAndAccents(String(t).trim(), name)))) return true;
     const charTagIds = tag_map[character.avatar];
     if (!Array.isArray(charTagIds) || charTagIds.length === 0) return false;
     const directorTagIds = tags

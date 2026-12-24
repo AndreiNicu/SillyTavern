@@ -4,6 +4,7 @@ import { ConnectionManagerRequestService } from '../shared.js';
 import { getBase64Async, saveBase64AsFile, getFileExtension } from '../../utils.js';
 import { isDirectorCharacter } from '../../group-chats.js';
 import { parseLlmJson, describeUnreadableReply } from '../../llm-json.js';
+import { applyScanToRoster, buildCastIds, castPromptLines, locationChanged } from './scene-roster.js';
 import {
     loadWorldInfo,
     saveWorldInfo,
@@ -547,12 +548,6 @@ async function migrateOwnedBookToConstant() {
 // ---------------------------------------------------------------------------
 const SCENE_META_KEY = 'world_forge_scene';
 const SCENE_EXTRACT_MAX_TOKENS = 10000;
-// Absence grace: how many consecutive auto/manual scans an NPC may go unmentioned
-// (without an explicit departure) before being dropped from the scene. Guards
-// against a quietly-present character flickering out just because the last N
-// messages didn't happen to name them — which would make the injected block
-// contradict itself turn to turn. Explicit departures bypass this entirely.
-const SCENE_ABSENCE_GRACE = 3;
 
 /** @typedef {{name: string, role: 'user'|'character'|'npc', health?: string, condition?: string, clothing?: string, mood?: string, lastLocation?: string, missesScans?: number}} ScenePerson */
 /** @typedef {{name: string, days: number, note?: string}} BodyCyclePhase */
@@ -794,6 +789,8 @@ function cyclePhaseFor(cycle, cycleDay) {
 // built synchronously. Empty until loaded, or when the world has no manifest.
 /** @type {Map<string, string>} lowercased display name / alias → npc id ('' when several npcs share it) */
 let worldCastIds = new Map();
+/** @type {{npcs: import('./scene-roster.js').CastRecord[], userAliases: string[]}} the cast behind `worldCastIds` */
+let worldCast = { npcs: [], userAliases: [] };
 
 /**
  * The stable npc id (MEMORY_CONTRACT §4) a roster name refers to: the id of the
@@ -1114,7 +1111,8 @@ const SCENE_EXTRACT_PROMPT = [
     '- "month": the current month if it can be told from the text (e.g. "June", or a fantasy month name). Use "" if it is unknown.',
     '- "dayAdvance": the number of WHOLE days that pass within these recent messages because of an explicit time',
     '  skip (sleeping through to the next morning, "three days later", etc.). Use 0 if the scene stays on the same day.',
-    '- "present": the characters/NPCs (and the user, if they are in the scene) currently in it.',
+    '- "present": the characters/NPCs (and the user, if they are in the scene) who are at "location" at the END of the transcript.',
+    '  If the scene moved during these messages, leave out anyone who stayed behind at an earlier place.',
     '  For each, give: "name"; "role" (one of "user", "character", or "npc" — "character" = a main AI character, "npc" = a minor/side character);',
     '  and for non-user entries the best current "health" (e.g. healthy, wounded, exhausted),',
     '  "condition" (any injury/soreness/status, or "" if none), "clothing" (what they are currently wearing, or "" if unknown),',
@@ -1409,29 +1407,18 @@ async function maybeSeedBodyCyclesFromWorld() {
 }
 
 /**
- * Rebuild the name → npc id lookup (`worldCastIds`) from the world's
- * [[NPC_MANIFEST]] cast. Display names outrank aliases, and a name several npcs
- * share maps to '', the same rule as npc-memory's `resolveNameToId`; keep the
- * two in step. Never throws.
+ * Reload the cached [[NPC_MANIFEST]] cast: `worldCast` and the name → npc id
+ * lookup `worldCastIds`. Never throws.
  * @returns {Promise<{id: string, displayName: string, aliases: string[]}[]>} the records read
  */
 async function refreshWorldCast() {
     const chatId = getCurrentChatId();
-    const records = await readWorldNpcRecords();
+    const cast = await readWorldCast();
     // A slow read for a chat we have since left must not overwrite the new one's cast.
-    if (getCurrentChatId() !== chatId) return records;
-    const collect = namesOf => {
-        const ids = new Map();
-        for (const r of records) {
-            for (const n of namesOf(r)) {
-                const key = String(n || '').trim().toLowerCase();
-                if (key) ids.set(key, ids.has(key) && ids.get(key) !== r.id ? '' : r.id);
-            }
-        }
-        return ids;
-    };
-    worldCastIds = new Map([...collect(r => r.aliases), ...collect(r => [r.displayName])]);
-    return records;
+    if (getCurrentChatId() !== chatId) return cast.npcs;
+    worldCast = cast;
+    worldCastIds = buildCastIds(cast.npcs);
+    return cast.npcs;
 }
 
 // ------------------------------- dice oracle --------------------------------
@@ -1672,7 +1659,7 @@ async function readWorldDiceTables() {
  * single-book read when npc-memory isn't installed.
  */
 async function readWorldNpcRoster() {
-    const names = (await readWorldNpcRecords())
+    const names = (await readWorldCast()).npcs
         .map(r => r.displayName)
         .filter(Boolean);
     return [...new Set(names)].sort((a, b) => a.localeCompare(b));
@@ -1680,13 +1667,17 @@ async function readWorldNpcRoster() {
 
 /**
  * The world's cast as manifest records — `{id, displayName, aliases}` keyed by
- * the stable slug id (MEMORY_CONTRACT §4). Shared by the dice cast picker
+ * the stable slug id (MEMORY_CONTRACT §4) — plus the names `personas.user`
+ * lists for the player. Shared by the Scene Tracker roster, the dice cast picker
  * (display names) and the body-cycles seed (slug id → roster name join,
  * contracts/BODY_CYCLES.md §3.4). Empty when the world ships no manifest.
  * Never throws.
- * @returns {Promise<{id: string, displayName: string, aliases: string[]}[]>}
+ * @returns {Promise<{npcs: {id: string, displayName: string, aliases: string[]}[], userAliases: string[]}>}
  */
-async function readWorldNpcRecords() {
+async function readWorldCast() {
+    const personaNames = user => [user?.name, ...(Array.isArray(user?.aliases) ? user.aliases : [])]
+        .map(n => String(n || '').trim())
+        .filter(Boolean);
     const clean = r => ({
         id: String(r?.id || '').trim(),
         displayName: typeof r?.displayName === 'string' ? r.displayName.trim() : '',
@@ -1699,7 +1690,7 @@ async function readWorldNpcRecords() {
         const { loadIndex } = await import('../npc-memory/manifest-reader.js');
         const index = await loadIndex();
         const records = [...(index?.byId?.values?.() ?? [])].map(clean).filter(r => r.id);
-        if (records.length) return records;
+        if (records.length) return { npcs: records, userAliases: personaNames(index.personas?.user) };
         // npc-memory present but saw no manifest NPCs — fall through to the local
         // read (covers a world-forge-only install path or an odd load order).
     } catch (e) {
@@ -1712,15 +1703,18 @@ async function readWorldNpcRecords() {
         entries = await getSortedEntries();
     } catch (e) {
         warn('could not read world info for the NPC roster', e);
-        return [];
+        return { npcs: [], userAliases: [] };
     }
     /** @type {Map<string, {id: string, displayName: string, aliases: string[]}>} */
     const byId = new Map();
+    /** @type {string[]} */
+    const userAliases = [];
     for (const entry of (Array.isArray(entries) ? entries : [])) {
         // No `!disable` filter: the manifest carrier is emitted disable:true.
         if (!entry || !String(entry.comment || '').includes(NPC_MANIFEST_MARKER)) continue;
         const payload = extractJsonObject(String(entry.content || ''));
         const npcs = payload && Array.isArray(payload.npcs) ? payload.npcs : [];
+        userAliases.push(...personaNames(payload?.personas?.user));
         for (const npc of npcs) {
             const rec = clean(npc);
             // Same id fallback as npc-memory's reader: slug of the display name.
@@ -1732,7 +1726,7 @@ async function readWorldNpcRecords() {
             for (const a of rec.aliases) if (!prev.aliases.includes(a)) prev.aliases.push(a);
         }
     }
-    return [...byId.values()];
+    return { npcs: [...byId.values()], userAliases };
 }
 
 /**
@@ -2433,24 +2427,39 @@ function splitDiceEntry(id) {
 }
 
 /**
+ * What the current chat knows about its people, for the roster rules.
+ * @returns {import('./scene-roster.js').RosterContext}
+ */
+function getRosterContext() {
+    // Group members play themselves. A solo Director card plays everyone, so
+    // nobody has a card of their own; another solo card may voice several main
+    // characters, which only the scan can tell.
+    let ownCards = null;
+    if (getContext().groupId) ownCards = getGroupMembers().map(c => String(c.name || ''));
+    else if (isDirectorCharacter(getActiveCharacter())) ownCards = [];
+    return { npcs: worldCast.npcs, ids: worldCastIds, userName: name1, userAliases: worldCast.userAliases, ownCards };
+}
+
+/**
  * Run the secondary LLM over recent messages and merge the result into the
- * current scene record. Location is replaced; present cast is merged by name so
- * hand-edited stats survive unless the model has fresher detail.
- *
- * Removal is deliberate, never inferred from silence: anyone the model reports
- * in "left" is dropped immediately (except the human player), and an NPC who
- * simply goes unmentioned is only dropped after SCENE_ABSENCE_GRACE consecutive
- * scans without a mention — so a quietly-present character doesn't flicker out
- * of the injected block and contradict the prior turn. The roster is untouched.
+ * current scene record. Location is replaced; the present cast follows the rules
+ * in scene-roster.js (`applyScanToRoster`), so hand-edited stats survive unless
+ * the model has fresher detail.
  * @returns {Promise<{location: string, present: number, removed: number}>}
  */
 async function refreshSceneFromChat() {
     if (!getCurrentChatId()) throw new Error('Open a chat first.');
     const transcript = buildRecentTranscript();
     if (!transcript) throw new Error('No messages to scan in this chat.');
+    const chatId = getCurrentChatId();
+    await refreshWorldCast();
+    if (getCurrentChatId() !== chatId) throw new Error('The chat changed during the scan; nothing was updated.');
+    const roster = getRosterContext();
 
     const prompt = [
         SCENE_EXTRACT_PROMPT,
+        '',
+        ...castPromptLines(roster),
         '',
         'RECENT MESSAGES (oldest → newest):',
         transcript,
@@ -2459,16 +2468,15 @@ async function refreshSceneFromChat() {
     ].join('\n');
 
     const reply = await callSmallLlm(prompt, SCENE_EXTRACT_MAX_TOKENS);
+    // Otherwise this chat's people would land in the one opened meanwhile.
+    if (getCurrentChatId() !== chatId) throw new Error('The chat changed during the scan; nothing was updated.');
     const read = readSmallLlmJson('scene-tracker', reply, 'object');
     if (read.error) {
         throw new Error(`Could not parse the model reply. ${read.error}`);
     }
     const parsed = read.value;
-    // A reply cut off by the token budget only lists the people it got to, so
-    // nobody's absence from it means anything: honour explicit departures only.
-    const partial = read.repaired === 'truncated';
-
     const scene = getSceneData();
+    const moved = locationChanged(scene.location, parsed.location);
     if (typeof parsed.location === 'string' && parsed.location.trim()) {
         scene.location = parsed.location.trim();
     }
@@ -2487,54 +2495,16 @@ async function refreshSceneFromChat() {
         scene.day += Math.round(dayAdvance);
     }
 
-    const incoming = Array.isArray(parsed.present) ? parsed.present : [];
-    const leftNames = (Array.isArray(parsed.left) ? parsed.left : [])
-        .map(n => String(n || '').trim())
-        .filter(Boolean);
-    const incomingNames = incoming
-        .map(r => String(r?.name || '').trim())
-        .filter(Boolean);
-
-    // Merge present cast. Match existing people tolerantly (sameCharacter) so a
-    // shorter/longer rendering of a name updates the same record instead of
-    // spawning a duplicate, and stamp missesScans = 0 to mark them seen now.
-    for (const raw of incoming) {
-        const name = String(raw?.name || '').trim();
-        if (!name) continue;
-        const role = (raw.role === 'user' || raw.role === 'character' || raw.role === 'npc') ? raw.role : 'npc';
-        const existing = scene.present.find(p => sameCharacter(p.name, name));
-        const next = existing || { name, role };
-        next.role = role;
-        next.missesScans = 0;
-        if (role !== 'user') {
-            if (String(raw.health || '').trim()) next.health = String(raw.health).trim();
-            if (String(raw.condition || '').trim()) next.condition = String(raw.condition).trim();
-            if (String(raw.clothing || '').trim()) next.clothing = String(raw.clothing).trim();
-            if (String(raw.mood || '').trim()) next.mood = String(raw.mood).trim();
-            if (String(raw.lastLocation || '').trim()) next.lastLocation = String(raw.lastLocation).trim();
-        }
-        if (!existing) scene.present.push(next);
-    }
-
-    // Reconcile departures. The human player is never auto-removed. An explicit
-    // departure drops the person at once; otherwise an unmentioned NPC counts
-    // down its grace before being dropped, and main characters are left in place
-    // (their absence from a short window is far more likely to be a lull).
-    const isPresentNow = p => incomingNames.some(n => sameCharacter(n, p.name));
-    const hasLeft = p => leftNames.some(n => sameCharacter(n, p.name));
-    const before = scene.present.length;
-    scene.present = scene.present.filter(p => {
-        if (p.role === 'user') return true;
-        if (hasLeft(p)) return false;
-        if (isPresentNow(p)) { p.missesScans = 0; return true; }
-        if (partial) return true;
-        if (p.role === 'npc') {
-            p.missesScans = (p.missesScans || 0) + 1;
-            if (p.missesScans >= SCENE_ABSENCE_GRACE) return false;
-        }
-        return true;
+    const { removed, renamed } = applyScanToRoster(scene, parsed, roster, {
+        transcript,
+        moved,
+        partial: read.repaired === 'truncated',
     });
-    const removed = before - scene.present.length;
+    // Portraits are stored by name, so one saved under the old name comes along.
+    for (const [from, to] of renamed) {
+        const picture = getNpcPicture(from);
+        if (picture && !getNpcPicture(to)) setNpcPicture(to, picture);
+    }
 
     saveSceneData();
     return { location: scene.location, present: scene.present.length, removed };

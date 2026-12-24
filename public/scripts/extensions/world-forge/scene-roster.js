@@ -184,6 +184,37 @@ export function plausibleDayAdvance(claimed, newText) {
 }
 
 /**
+ * Update a scene's scan position after scanned messages were deleted or swiped.
+ *
+ * When the last scan read one of them, the days it added may have come from
+ * there: they are taken back (unless the user changed the day since) and the
+ * next scan reads that stretch again. Older ones were settled by earlier scans;
+ * deleting those only moves the position along.
+ * @param {{day: number, scannedTo: number, lastScan: {from: number, day: number, added: number}|null}} scene  Mutated in place.
+ * @param {number[]} indexes  Where the messages were in the chat.
+ * @param {boolean} deleted  Whether they are gone, rather than replaced.
+ * @returns {boolean} whether anything changed.
+ */
+export function forgetScanned(scene, indexes, deleted) {
+    const before = position => indexes.filter(i => i < position).length;
+    const count = before(scene.scannedTo);
+    if (!count) return false;
+    const last = scene.lastScan;
+    const reread = !!last && count > before(last.from);
+    if (!reread && !deleted) return false;
+    if (reread) {
+        if (scene.day === last.day) scene.day -= last.added;
+        scene.scannedTo = last.from;
+        scene.lastScan = null;
+    }
+    if (deleted) {
+        scene.scannedTo -= before(scene.scannedTo);
+        if (scene.lastScan) scene.lastScan.from -= before(scene.lastScan.from);
+    }
+    return true;
+}
+
+/**
  * Prompt lines naming the player and the world's cast, so the side LLM uses
  * their real names. Empty when neither is known.
  * @param {RosterContext} ctx

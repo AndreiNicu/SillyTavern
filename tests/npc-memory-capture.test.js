@@ -191,6 +191,18 @@ describe('swipes', () => {
         send();
         expect(texts()).toEqual(['Pinecone.']);
     });
+    test('going back to a summarized swipe does not record it twice', () => {
+        reply(`Pinecone. ${anna}`);
+        send();
+        store.getRecord('anna_johansson').events[0].summarized = true;
+        chat.pop();
+        generate(`Persimmon. ${anna}`);
+        send();
+        chat.pop();
+        swipeTo(0);
+        expect(send()).toBe(0);
+        expect(texts()).toEqual(['Pinecone.']);
+    });
     test('edits made before answering are recorded', () => {
         reply(`Pinecone. ${anna}`);
         chat[0].mes = 'Acorn.';

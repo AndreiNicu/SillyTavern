@@ -173,8 +173,10 @@ export function dropInactive(activeKeys) {
             rec.slots[slotKey] = last ? snippetSlot(last) : null;
         }
     }
-    // Forgotten here too, so that swiping back to one of them records it again.
-    s.committed = (s.committed ?? []).filter(key => activeKeys.has(key));
+    // Forgotten here too, so that swiping back to one of them records it again,
+    // unless its event is still here because it was summarized.
+    const kept = new Set(Object.values(s.npcs).flatMap(rec => (rec.events ?? []).map(e => e.key)));
+    s.committed = (s.committed ?? []).filter(key => activeKeys.has(key) || kept.has(key));
     if (dropped.size) bumpPending(-dropped.size);
 }
 

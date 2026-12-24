@@ -2453,6 +2453,7 @@ async function refreshSceneFromChat() {
     if (!transcript) throw new Error('No messages to scan in this chat.');
     const chatId = getCurrentChatId();
     await refreshWorldCast();
+    if (getCurrentChatId() !== chatId) throw new Error('The chat changed during the scan; nothing was updated.');
     const roster = getRosterContext();
 
     const prompt = [

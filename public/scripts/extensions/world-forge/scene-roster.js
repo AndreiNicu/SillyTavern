@@ -33,6 +33,10 @@ const LOCATION_FILLER = new Set(['the', 'a', 'an', 'at', 'in', 'on', 'of', 'and'
 
 const nameKey = name => String(name ?? '').trim().toLowerCase();
 const words = name => nameKey(name).split(/\s+/).filter(Boolean);
+/** Words without the punctuation around them, for searching prose. */
+const tokens = text => nameKey(text).match(/[\p{L}\p{N}]+/gu) ?? [];
+/** Written like a name ("Kate"), not like a description ("the waitress", "Anna's friend"). */
+const looksLikeName = text => /^\p{Lu}/u.test(String(text).trim()) && !/^(?:the|an?)\s|['’]s?\s/i.test(String(text).trim());
 
 /**
  * Lookup of lowercased display name / alias → npc id. Display names outrank
@@ -68,8 +72,9 @@ function isUserName(name, ctx) {
 
 /**
  * The manifest record a name stands for, or null. Descriptive aliases ("the
- * waitress") are not enough: an extra in another diner matches them too, so the
- * name must share a word with the display name.
+ * waitress") are not enough: an extra in another diner matches them too. The
+ * name must share a word with the display name, or be a nickname ("Kate") that
+ * both the manifest and the scan write as a name.
  * @param {string} name
  * @param {RosterContext} ctx
  * @returns {CastRecord|null}
@@ -79,7 +84,9 @@ function castRecordFor(name, ctx) {
     const record = id ? ctx.npcs.find(r => r.id === id) : null;
     if (!record?.displayName) return null;
     const own = new Set(words(record.displayName));
-    return words(name).some(w => own.has(w)) ? record : null;
+    if (words(name).some(w => own.has(w))) return record;
+    const nickname = looksLikeName(name) && record.aliases.some(a => nameKey(a) === nameKey(name) && looksLikeName(a));
+    return nickname ? record : null;
 }
 
 /**
@@ -94,8 +101,8 @@ function scannedCastRecord(name, ctx, transcript) {
     const parts = words(name);
     // "Anna's mother" is somebody else, whether or not the text says so.
     if (parts.length < 2 || parts.some(w => /['’]s?$/.test(w))) return null;
-    const text = words(transcript).join(' ');
-    return text.includes(parts.join(' ')) ? null : castRecordFor(parts[0], ctx);
+    const used = ` ${tokens(transcript).join(' ')} `.includes(` ${tokens(name).join(' ')} `);
+    return used ? null : castRecordFor(parts[0], ctx);
 }
 
 /** One name is the other plus more words ("Anna" / "Anna Larsson"), possessives excluded. */
@@ -113,6 +120,8 @@ function samePerson(a, b, ctx) {
     const [castA, castB] = [castRecordFor(a, ctx), castRecordFor(b, ctx)];
     if ((userA && castB) || (userB && castA)) return false;
     if (castA && castB) return castA.id === castB.id;
+    // "Anna Smith" is not the cast's Anna, even when the manifest has no surname for her.
+    if (castA || castB) return false;
     return sameName(a, b);
 }
 
@@ -122,7 +131,9 @@ function roleFor(name, guess, ctx) {
     if (isUserName(name, ctx) || samePerson(ctx.userName, name, ctx)) return 'user';
     // A nickname the manifest doesn't list: believe the scan.
     if (guess === 'user' && !castRecordFor(name, ctx)) return 'user';
-    if (ctx.ownCards) return ctx.ownCards.some(card => samePerson(card, name, ctx)) ? 'character' : 'npc';
+    // A card may be a variant of the person: "Anna Larsson (1998)".
+    const isOwnCard = card => samePerson(card, name, ctx) || (words(name).length > 1 && nameKey(card).startsWith(`${nameKey(name)} `));
+    if (ctx.ownCards) return ctx.ownCards.some(isOwnCard) ? 'character' : 'npc';
     return guess === 'character' ? 'character' : 'npc';
 }
 
@@ -187,13 +198,16 @@ export function applyScanToRoster(scene, parsed, ctx, { transcript = '', moved =
     const rows = [];
     for (const person of scene.present) {
         if (!person) continue;
-        const record = isUserName(person.name, ctx) ? null : castRecordFor(person.name, ctx);
-        if (record && person.name !== record.displayName) {
-            renamed.push([person.name, record.displayName]);
-            person.name = record.displayName;
+        const known = isUserName(person.name, ctx)
+            ? (GENERIC_USER_NAMES.includes(nameKey(person.name)) && ctx.userName)
+            : castRecordFor(person.name, ctx)?.displayName;
+        if (known && person.name !== known) {
+            renamed.push([person.name, known]);
+            person.name = known;
         }
-        const twin = record && rows.find(p => p.name === person.name);
+        const twin = rows.find(p => p.name === person.name);
         if (!twin) { rows.push(person); continue; }
+        twin.missesScans = Math.min(twin.missesScans || 0, person.missesScans || 0);
         for (const field of STAT_FIELDS) if (!twin[field] && person[field]) twin[field] = person[field];
     }
 

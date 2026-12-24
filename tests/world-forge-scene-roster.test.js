@@ -49,6 +49,8 @@ describe('roles', () => {
     test('only people with their own card are characters', () => {
         expect(scan([], ['Anna:character', 'Zoe:character']).present).toEqual(['Anna Johansson:npc', 'Zoe Quinn:npc']);
         const group = context({ ownCards: ['Anna', 'World Director'] });
+        const variant = context({ ownCards: ['Anna Johansson (1998)'] });
+        expect(scan([], ['Anna:npc'], { ctx: variant }).present).toEqual(['Anna Johansson:character']);
         expect(scan([], ['Anna:npc', 'Zoe:character'], { ctx: group }).present).toEqual(['Anna Johansson:character', 'Zoe Quinn:npc']);
     });
 
@@ -78,6 +80,37 @@ describe('names', () => {
     test('a full name the story uses stays its own person', () => {
         expect(scan([], ['Christine Whitmore'], { transcript: 'World: Christine\nWhitmore smiles.' }).present).toEqual(['Christine Whitmore:npc']);
         expect(scan([], ['Anna\'s mother', 'Anna’s mother-in-law']).present).toEqual(['Anna\'s mother:npc', 'Anna’s mother-in-law:npc']);
+    });
+
+    test('punctuation around a full name does not hide it, and a longer word is not it', () => {
+        for (const text of ['World: "Christine Whitmore" smiles.', '*Christine Whitmore* smiles.', '(Christine Whitmore)', 'Christine Whitmore’s car']) {
+            expect(scan([], ['Christine Whitmore'], { transcript: text }).present).toEqual(['Christine Whitmore:npc']);
+        }
+        expect(scan([], ['Christine Whitmore'], { transcript: 'Christine Whitmorely smiles.' }).present).toEqual(['Christine Johnson:npc']);
+    });
+
+    test('a cast member known by one name does not absorb somebody with a surname', () => {
+        const ctx = context({ npcs: [{ id: 'anna', displayName: 'Anna', aliases: ['Anna'] }], ownCards: ['Anna'] });
+        expect(scan(['Anna'], ['Anna Smith'], { ctx, transcript: 'Anna Smith waves at Anna.' }).present)
+            .toEqual(['Anna:character', 'Anna Smith:npc']);
+    });
+
+    test('nicknames the manifest writes as names count, descriptions do not', () => {
+        const ctx = context({ npcs: [{ id: 'katherine_carr', displayName: 'Katherine Carr', aliases: ['Katherine', 'Kate', 'The Waitress', 'mom', 'Anna\'s friend'] }], ownCards: ['Kate'] });
+        expect(scan(['Kate'], ['Katherine'], { ctx }).present).toEqual(['Katherine Carr:character']);
+        expect(scan([], ['The Waitress', 'Mom', 'Anna\'s friend'], { ctx }).present).toEqual(['The Waitress:npc', 'Mom:npc', 'Anna\'s friend:npc']);
+    });
+
+    test('merged rows keep the shorter absence, and an old "User" row gets the persona name', () => {
+        const { scene } = scan([
+            { name: 'User', role: 'user' },
+            { name: 'Anna', role: 'npc', missesScans: 2 },
+            { name: 'Anna Johansson', role: 'npc' },
+        ], ['Andrei']);
+        expect(scene.present).toEqual([
+            expect.objectContaining({ name: 'Andrei', role: 'user' }),
+            expect.objectContaining({ name: 'Anna Johansson', missesScans: 1 }),
+        ]);
     });
 
     test('a phantom already on the list no longer absorbs the real character', () => {

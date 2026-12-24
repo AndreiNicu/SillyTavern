@@ -7,10 +7,23 @@
  */
 
 import { parseTag, inferTag, resolveActors, stripTags, hasTag } from './turntag.js';
-import { recordEvent } from './store.js';
+import { stripReasoning, looksLikeReasoning } from './reasoning.js';
+import { recordEvent, isErrorNotice } from './store.js';
 import { dlog } from './debug.js';
 
 const LOG = '[npc-memory]';
+
+/**
+ * Why a reply must not become a memory, or '' when it is fine.
+ * @param {string} prose  Reply without reasoning blocks and turn tags.
+ * @returns {string}
+ */
+function unusableReason(prose) {
+    if (!prose) return 'it is empty';
+    if (isErrorNotice(prose)) return 'it is a provider error notice';
+    if (looksLikeReasoning(prose)) return 'it looks like leaked model reasoning';
+    return '';
+}
 
 /**
  * Capture from a single chat message by index.
@@ -40,6 +53,17 @@ export function captureFromMessage(messageId, index, settings, ctx, force = fals
     message.extra.npcmem_cap = swipeKey;
 
     const text = String(message.mes ?? '');
+    const reply = stripReasoning(text);
+    const prose = stripTags(reply); // memory stores clean prose, never the tag
+
+    const problem = unusableReason(prose);
+    if (problem) {
+        console.warn(`${LOG} message ${messageId} not stored in memory: ${problem}.`);
+        // Continuing the message may still turn it into a real reply.
+        delete message.extra.npcmem_cap;
+        stripStoredTags(message, text, settings, ctx);
+        return null;
+    }
 
     // Tag (authoritative) or inferred fallback (contract §7.3 step 4).
     const personaAliases = [
@@ -48,12 +72,13 @@ export function captureFromMessage(messageId, index, settings, ctx, force = fals
         ctx?.name1,
     ].filter(Boolean);
 
-    let tag = parseTag(text);
+    const source = { name: message.name, mes: reply };
+    let tag = parseTag(reply);
     if (!tag) {
-        tag = inferTag(message, index, personaAliases, presentIds);
+        tag = inferTag(source, index, personaAliases, presentIds);
     } else if (tag.withUser === undefined) {
         // Model omitted withUser: fall back to alias inference for that field.
-        tag.withUser = inferTag(message, index, personaAliases, presentIds).withUser;
+        tag.withUser = inferTag(source, index, personaAliases, presentIds).withUser;
     }
 
     // The tag's own answer stands, even when it is "nobody" or only unknown ids:
@@ -66,14 +91,13 @@ export function captureFromMessage(messageId, index, settings, ctx, force = fals
             console.warn(`${LOG} turn tag names NPC(s) not in the manifest; ignored: ${resolved.unknown.join(', ')}`);
         }
     } else {
-        actors = inferTag(message, index, personaAliases, presentIds).actors;
+        actors = inferTag(source, index, personaAliases, presentIds).actors;
     }
     if (actors.length === 0) {
         dlog('capture: no resolvable actor for message', messageId);
     }
 
     const ts = Date.parse(message.send_date) || Date.now();
-    const prose = stripTags(text); // memory stores clean prose, never the tag
     for (const id of actors) {
         recordEvent(id, {
             ts,
@@ -85,7 +109,20 @@ export function captureFromMessage(messageId, index, settings, ctx, force = fals
         }, { displayName: index.byId.get(id)?.displayName });
     }
 
-    // Strip the tag from storage so it never enters future prompts (§7.4).
+    stripStoredTags(message, text, settings, ctx);
+
+    dlog('capture', { messageId, actors, withUser: !!tag.withUser, scene: tag.scene, src: tag.src });
+    return { actors, withUser: !!tag.withUser, scene: tag.scene, source: tag.src };
+}
+
+/**
+ * Strip the tag from storage so it never enters future prompts (§7.4).
+ * @param {object} message
+ * @param {string} text      The message text as received.
+ * @param {object} settings
+ * @param {object} ctx       getContext() result.
+ */
+function stripStoredTags(message, text, settings, ctx) {
     if (settings.stripTags !== false && hasTag(text)) {
         const cleaned = stripTags(text);
         message.mes = cleaned;
@@ -99,7 +136,4 @@ export function captureFromMessage(messageId, index, settings, ctx, force = fals
             console.warn(`${LOG} failed to persist stripped message.`, err);
         }
     }
-
-    dlog('capture', { messageId, actors, withUser: !!tag.withUser, scene: tag.scene, src: tag.src });
-    return { actors, withUser: !!tag.withUser, scene: tag.scene, source: tag.src };
 }

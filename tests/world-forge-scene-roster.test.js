@@ -1,5 +1,5 @@
 import { describe, test, expect } from '@jest/globals';
-import { SCENE_ABSENCE_GRACE, applyScanToRoster, buildCastIds, castPromptLines, locationChanged, plausibleDayAdvance } from '../public/scripts/extensions/world-forge/scene-roster.js';
+import { SCENE_ABSENCE_GRACE, applyScanToRoster, buildCastIds, castPromptLines, forgetScanned, locationChanged, plausibleDayAdvance } from '../public/scripts/extensions/world-forge/scene-roster.js';
 
 const npcs = [
     ['anna_johansson', 'Anna Johansson', 'Anna', 'mom', 'Johansson'],
@@ -190,6 +190,33 @@ test('castPromptLines names the player and the cast, or nothing', () => {
     expect(text).toContain('"Andrei"');
     expect(text).toContain('Christine Johnson');
     expect(castPromptLines(context({ npcs: [], userName: '' }))).toEqual([]);
+});
+
+describe('forgetScanned', () => {
+    /** Ten messages scanned; the last scan read 8 and 9 and moved day 1 to 4. */
+    const after = (indexes, deleted, overrides = {}) => {
+        const scene = { day: 4, scannedTo: 10, lastScan: { from: 8, day: 4, added: 3 }, ...overrides };
+        const changed = forgetScanned(scene, indexes, deleted);
+        return [changed, scene.day, scene.scannedTo, scene.lastScan?.from];
+    };
+    test('losing part of the last scan takes its days back and reads it again', () => {
+        expect(after([9], true)).toEqual([true, 1, 8, undefined]);
+        expect(after([9], false)).toEqual([true, 1, 8, undefined]);
+        expect(after([5, 6, 7, 8, 9], true)).toEqual([true, 1, 5, undefined]);
+    });
+    test('deleting an older message keeps the days and moves the position', () => {
+        expect(after([1], true)).toEqual([true, 4, 9, 7]);
+        expect(after([1, 9], true)).toEqual([true, 1, 7, undefined]);
+        expect(after([1], true, { lastScan: null })).toEqual([true, 4, 9, undefined]);
+    });
+    test('swipes and deletions no scan has to redo change nothing', () => {
+        for (const [indexes, deleted] of [[[1], false], [[10], false], [[10], true], [[], true]]) {
+            expect(after(indexes, deleted)).toEqual([false, 4, 10, 8]);
+        }
+    });
+    test('a day the user set stays', () => {
+        expect(after([9], true, { day: 20 })).toEqual([true, 20, 8, undefined]);
+    });
 });
 
 test('plausibleDayAdvance needs a skip of that length in the new text', () => {

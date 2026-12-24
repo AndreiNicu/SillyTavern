@@ -193,8 +193,11 @@ async function onMessageSent(messageId) {
     }
 }
 
-/** MESSAGE_DELETED handler: take back what the deleted replies added, before the next prompt. */
-function onMessageDeleted() {
+/**
+ * Take back what replies that were deleted or swiped away added, before the
+ * next prompt. MESSAGE_DELETED handler; also run after a swipe.
+ */
+function takeBackGone() {
     if (!settings().enabled) return;
     commitBefore(0);
     updateStatusUI();
@@ -212,6 +215,12 @@ async function onMessageSwiped(messageId) {
     if (!index) await refreshIndex();
     const message = getContext()?.chat?.[messageId];
     if (!message) return;
+    readSwipe(message, messageId);
+    takeBackGone();
+}
+
+/** The part of `onMessageSwiped` that brings the message's capture up to date. */
+function readSwipe(message, messageId) {
     if (!(message.swipe_id < message.swipes?.length)) return forgetCapture(message);
     if (message.extra?.npcmem && !hasTag(String(message.mes ?? ''))) return;
     try {
@@ -526,7 +535,7 @@ export async function init() {
     eventSource.on(event_types.WORLD_INFO_ACTIVATED, onWorldInfoActivated);
     eventSource.on(event_types.MESSAGE_SENT, onMessageSent);
     eventSource.on(event_types.MESSAGE_SWIPED, onMessageSwiped);
-    eventSource.on(event_types.MESSAGE_DELETED, onMessageDeleted);
+    eventSource.on(event_types.MESSAGE_DELETED, takeBackGone);
     // makeLast so the message is fully finalized/rendered before we capture.
     eventSource.makeLast(event_types.CHARACTER_MESSAGE_RENDERED, onCharacterMessage);
 

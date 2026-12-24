@@ -52,11 +52,62 @@ describe('captureFromMessage', () => {
         expect(capture(`Billy nods.\n${tag({ actors: ['<id>'] })}`)).toEqual([]);
     });
     test('names resolve to their id, once', () => {
-        expect(capture(tag({ actors: ['Christine', 'Christine Johnson', 'christine_johnson'] }))).toEqual(['christine_johnson']);
+        expect(capture(`She nods. ${tag({ actors: ['Christine', 'Christine Johnson', 'christine_johnson'] })}`)).toEqual(['christine_johnson']);
         expect(warn).not.toHaveBeenCalled();
     });
     test('without a manifest an unlisted id is kept', () => {
-        expect(capture(tag({ actors: ['old_pete'] }), prose)).toEqual(['old_pete']);
+        expect(capture(`Pete nods. ${tag({ actors: ['old_pete'] })}`, prose)).toEqual(['old_pete']);
+    });
+});
+
+describe('replies that are not story text', () => {
+    /** Capture one reply; returns the stored event texts by NPC id. */
+    function stored(mes, name = 'Narrator') {
+        const message = { name, mes };
+        const result = captureFromMessage(0, manifest, {}, { chat: [message], name1: 'Tom' });
+        const npcs = Object.entries(metadata.npcMemory?.npcs ?? {});
+        return { result, message, events: Object.fromEntries(npcs.map(([id, r]) => [id, r.events.map(e => e.text)])) };
+    }
+    const anna = tag({ actors: ['anna_johansson'] });
+
+    for (const [what, mes] of [
+        ['an empty reply', ''],
+        ['only a tag', anna],
+        ['a provider notice', `The response was truncated. ${anna}`],
+        ['reasoning cut off before its end', `<think>Anna should wait. ${anna}`],
+        ['a quote of the instruction', `Anna is here. Valid NPC ids: anna_johansson. ${anna}`],
+        ['untagged planning', `The user wants a quiet scene. Let me draft: Anna waits. ${anna}`],
+    ]) {
+        test(`${what} is not stored`, () => {
+            const { result, events, message } = stored(mes, 'Anna Johansson');
+            expect(result).toBeNull();
+            expect(events).toEqual({});
+            expect(message.mes).not.toContain('npcmem');
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining('not stored in memory'));
+        });
+    }
+    for (const [what, mes] of [
+        ['a closed block', '<think>Billy could enter.</think>\nAnna waits.'],
+        ['a block without its opening tag', 'Billy could enter.</think>\nAnna waits.'],
+        ['a tag planned inside the block', `<thinking>${tag({ actors: ['billy_carr'] })}</thinking>Anna waits.`],
+    ]) {
+        test(`${what} is left out and the reply kept`, () => {
+            expect(stored(mes).events).toEqual({ anna_johansson: ['Anna waits.'] });
+        });
+    }
+    for (const mes of [
+        'Anna smiles. "Let me write you a letter."',
+        'Anna reads the system message on the terminal.',
+        'Anna thinks. "We should reply to Tom soon."',
+    ]) {
+        test(`ordinary prose is kept: ${mes}`, () => {
+            expect(Object.keys(stored(mes).events)).toEqual(['anna_johansson']);
+        });
+    }
+    test('a skipped message is captured once it has been continued', () => {
+        const { message } = stored('');
+        message.mes = 'Anna waits.';
+        expect(captureFromMessage(0, manifest, {}, { chat: [message] }).actors).toEqual(['anna_johansson']);
     });
 });
 

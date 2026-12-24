@@ -43,6 +43,8 @@ function normalizeTag(raw, src) {
     return {
         v: Number(raw.v) || TAG_VERSION,
         actors,
+        // An explicit [] means nobody acted; a missing field means unknown.
+        hasActors: Array.isArray(raw.actors),
         present: arr(raw.present).length ? arr(raw.present) : actors.slice(),
         withUser: typeof raw.withUser === 'boolean' ? raw.withUser : undefined,
         scene: typeof raw.scene === 'string' ? raw.scene : null,
@@ -101,6 +103,29 @@ export function resolveNameToId(name, index) {
     const matches = recordsNamed(key, [...(index?.byId?.values?.() ?? [])]);
     if (matches.length > 1) return '';
     return matches.length === 1 ? matches[0].id : slugify(name);
+}
+
+/**
+ * Resolve the `actors` of an emitted tag to roster ids (contract §7.2): an id is
+ * taken as is, a name goes through its displayName/aliases. When a manifest
+ * backs the index, anyone it does not list is reported as unknown, so an
+ * invented name cannot start a record of its own. A roster parsed from prose may
+ * be incomplete, so there unlisted ids are kept.
+ * @param {string[]} actors
+ * @param {import('./manifest-reader.js').NpcMemoryIndex} index
+ * @returns {{ids: string[], unknown: string[]}}
+ */
+export function resolveActors(actors, index) {
+    const ids = new Set();
+    const unknown = [];
+    for (const actor of actors) {
+        const name = actor.trim();
+        const id = index?.byId?.has?.(name) ? name : resolveNameToId(name, index);
+        if (index?.byId?.has?.(id)) ids.add(id);
+        else if (id && !index?.fromManifest) ids.add(id);
+        else unknown.push(name);
+    }
+    return { ids: [...ids], unknown };
 }
 
 /**
@@ -219,23 +244,28 @@ export function detectActorsInText(text, index, presentIds, personaAliases) {
 /**
  * Build the emit-instruction injected into the prompt (contract §7 step 1).
  * The consumer supplies the authoritative id vocabulary; the model fills in the
- * per-turn judgment.
- * @param {string[]} presentIds   Ids present this turn (primary vocabulary).
+ * per-turn judgment. The whole roster is always offered: the scene roster lags
+ * behind the story, so limiting the ids to it would leave the model unable to
+ * tag an NPC who has just walked in. It is given as a hint instead.
+ * @param {string[]} inSceneIds   Ids last known to be in the scene (may be empty).
  * @param {string[]} allIds       Full roster ids.
  * @param {string[]} sceneIds     Known scene ids (may be empty).
  * @param {string} personaName    {{user}} display name.
  * @returns {string}
  */
-export function buildEmitInstruction(presentIds, allIds, sceneIds, personaName) {
-    const ids = (presentIds?.length ? presentIds : allIds) ?? [];
+export function buildEmitInstruction(inSceneIds, allIds, sceneIds, personaName) {
     const who = personaName || 'the user';
+    const hint = inSceneIds?.length
+        ? ` Last known in the scene (may be out of date): ${inSceneIds.join(', ')}.`
+        : '';
     const sceneClause = sceneIds?.length
         ? ` "scene" must be one of: ${sceneIds.join(', ')} (or null).`
         : ' "scene" must be null.';
     return [
         'End your reply with exactly one line and nothing after it:',
         '<!--npcmem:{"v":1,"actors":["<id>"],"withUser":<true|false>,"scene":<"id"|null>}-->',
-        `Valid NPC ids: ${ids.join(', ') || '(none)'}. "actors" = the NPC ids who acted this turn;` +
+        `Valid NPC ids: ${allIds?.join(', ') || '(none)'}.${hint}` +
+        ' "actors" = the NPC ids who acted this turn, not those only mentioned; [] if none did.' +
         ` "withUser" = whether ${who} took part this turn.${sceneClause}`,
     ].join('\n');
 }

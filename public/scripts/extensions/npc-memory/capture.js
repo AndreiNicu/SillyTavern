@@ -6,7 +6,7 @@
  * from the stored message so it never re-enters the model context.
  */
 
-import { parseTag, inferTag, stripTags, hasTag } from './turntag.js';
+import { parseTag, inferTag, resolveActors, stripTags, hasTag } from './turntag.js';
 import { recordEvent } from './store.js';
 import { dlog } from './debug.js';
 
@@ -56,7 +56,18 @@ export function captureFromMessage(messageId, index, settings, ctx, force = fals
         tag.withUser = inferTag(message, index, personaAliases, presentIds).withUser;
     }
 
-    const actors = tag.actors.length ? tag.actors : inferTag(message, index, personaAliases, presentIds).actors;
+    // The tag's own answer stands, even when it is "nobody" or only unknown ids:
+    // guessing from the prose instead would credit NPCs who are merely mentioned.
+    let actors;
+    if (tag.hasActors) {
+        const resolved = resolveActors(tag.actors, index);
+        actors = resolved.ids;
+        if (resolved.unknown.length) {
+            console.warn(`${LOG} turn tag names NPC(s) not in the manifest; ignored: ${resolved.unknown.join(', ')}`);
+        }
+    } else {
+        actors = inferTag(message, index, personaAliases, presentIds).actors;
+    }
     if (actors.length === 0) {
         dlog('capture: no resolvable actor for message', messageId);
     }

@@ -4,7 +4,7 @@ import { ConnectionManagerRequestService } from '../shared.js';
 import { getBase64Async, saveBase64AsFile, getFileExtension } from '../../utils.js';
 import { isDirectorCharacter } from '../../group-chats.js';
 import { parseLlmJson, describeUnreadableReply } from '../../llm-json.js';
-import { applyScanToRoster, buildCastIds, castPromptLines, locationChanged } from './scene-roster.js';
+import { applyScanToRoster, buildCastIds, castPromptLines, locationChanged, plausibleDayAdvance } from './scene-roster.js';
 import {
     loadWorldInfo,
     saveWorldInfo,
@@ -265,15 +265,16 @@ function deriveKeywords(title, content) {
 
 /**
  * Build the "oldest → newest" transcript of the last N visible messages.
+ * @param {number} [from]  Leave out messages before this chat index.
  * @returns {string}
  */
-function buildRecentTranscript() {
+function buildRecentTranscript(from = 0) {
     const settings = getSettings();
     const n = Math.max(1, Math.min(50, Number(settings.contextMessages) || 10));
     if (!Array.isArray(chat) || chat.length === 0) return '';
 
     const lines = [];
-    for (let i = chat.length - 1; i >= 0 && lines.length < n; i--) {
+    for (let i = chat.length - 1; i >= from && lines.length < n; i--) {
         const msg = chat[i];
         if (!msg || typeof msg.mes !== 'string') continue;
         // Skip hidden/system filler but keep narrator content.
@@ -1102,6 +1103,8 @@ function buildSceneBlock(scene) {
     return `<scene_state>\n${lines.join('\n')}\n</scene_state>`;
 }
 
+const NEW_MESSAGES_MARK = '=== NEW MESSAGES ===';
+
 const SCENE_EXTRACT_PROMPT = [
     'You are tracking the current SCENE of a roleplay/story transcript.',
     'From the recent messages, determine the present state of the scene:',
@@ -1109,8 +1112,9 @@ const SCENE_EXTRACT_PROMPT = [
     '- "time": the current time of the scene if it can be told from the text — either a clock time (e.g. "4PM")',
     '  or a time of day (e.g. "morning", "noon", "evening", "night"). Use "" if it is unknown.',
     '- "month": the current month if it can be told from the text (e.g. "June", or a fantasy month name). Use "" if it is unknown.',
-    '- "dayAdvance": the number of WHOLE days that pass within these recent messages because of an explicit time',
-    '  skip (sleeping through to the next morning, "three days later", etc.). Use 0 if the scene stays on the same day.',
+    '- "dayAdvance": the number of WHOLE days that pass because of an explicit time skip (sleeping through to the',
+    '  next morning, "three days later", etc.). Use 0 if the scene stays on the same day. If the transcript has a',
+    `  "${NEW_MESSAGES_MARK}" line, count only skips below it: the ones above are already counted.`,
     '- "present": the characters/NPCs (and the user, if they are in the scene) who are at "location" at the END of the transcript.',
     '  If the scene moved during these messages, leave out anyone who stayed behind at an earlier place.',
     '  For each, give: "name"; "role" (one of "user", "character", or "npc" — "character" = a main AI character, "npc" = a minor/side character);',
@@ -2451,6 +2455,11 @@ async function refreshSceneFromChat() {
     if (!getCurrentChatId()) throw new Error('Open a chat first.');
     const transcript = buildRecentTranscript();
     if (!transcript) throw new Error('No messages to scan in this chat.');
+    // Scans overlap, so the day counter must only see what the last one did not:
+    // otherwise the same night is counted by every scan that still reads it.
+    const scannedTo = chat.length;
+    const newText = buildRecentTranscript(Math.min(getSceneData().scannedTo ?? 0, scannedTo));
+    const earlier = transcript.slice(0, transcript.length - newText.length);
     const chatId = getCurrentChatId();
     await refreshWorldCast();
     if (getCurrentChatId() !== chatId) throw new Error('The chat changed during the scan; nothing was updated.');
@@ -2462,7 +2471,7 @@ async function refreshSceneFromChat() {
         ...castPromptLines(roster),
         '',
         'RECENT MESSAGES (oldest → newest):',
-        transcript,
+        earlier && newText ? `${earlier}${NEW_MESSAGES_MARK}\n${newText}` : transcript,
         '',
         'Reply with only the JSON object describing the current scene.',
     ].join('\n');
@@ -2490,10 +2499,8 @@ async function refreshSceneFromChat() {
     }
     // Day only auto-advances once the user has opted in by setting a day (>= 1),
     // and only on explicit in-text time skips — never reset or started from a scan.
-    const dayAdvance = Number(parsed.dayAdvance);
-    if (scene.day >= 1 && Number.isFinite(dayAdvance) && dayAdvance > 0) {
-        scene.day += Math.round(dayAdvance);
-    }
+    if (scene.day >= 1) scene.day += plausibleDayAdvance(parsed.dayAdvance, newText);
+    scene.scannedTo = scannedTo;
 
     const { removed, renamed } = applyScanToRoster(scene, parsed, roster, {
         transcript,

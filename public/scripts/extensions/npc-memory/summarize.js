@@ -14,7 +14,7 @@
  */
 
 import { allRecords, addLongTerm, isErrorNotice } from './store.js';
-import { isEmptyReply, parseFacts } from './facts.js';
+import { isEmptyReply, isRunaway, parseFacts, parseLines } from './facts.js';
 import { dlog } from './debug.js';
 
 const LOG = '[npc-memory]';
@@ -147,11 +147,11 @@ async function mergeOldLongTerm(rec, ctx, settings, who, isCurrent) {
         'Drop only what a later memory repeats or replaces, and add nothing new. Keep the order. ' +
         'One short, self-contained line each, past tense, no bullets, no preamble.\n\n' +
         old.map(e => `- ${e.text}`).join('\n');
-    const merged = parseFacts(await requestLLM(ctx, settings, prompt, Math.max(summaryTokens(settings), 1024), rec.displayName));
+    const merged = parseLines(await requestLLM(ctx, settings, prompt, Math.max(summaryTokens(settings), 1024), rec.displayName));
     if (!isCurrent()) return;
     // Too few lines means a cut-off or lazy reply; the user may also have deleted
     // some of these in the memory manager meanwhile.
-    const plausible = merged.length >= Math.ceil(old.length / 4) && merged.length < old.length;
+    const plausible = merged.length >= Math.ceil(old.length / 4) && merged.length < old.length && !merged.some(isRunaway);
     if (!plausible || !old.every((e, i) => rec.longTerm[i] === e)) {
         dlog('long-term merge: skipped', { id: rec.id, from: old.length, to: merged.length });
         return;
@@ -162,15 +162,15 @@ async function mergeOldLongTerm(rec, ctx, settings, who, isCurrent) {
 }
 
 /**
- * Remove memories poisoned by a prior failed summary (a provider error notice or
- * an empty reply such as `{}` stored as content). Drops such long-term facts and
+ * Remove memories poisoned by a prior failed summary (a provider error notice,
+ * an empty reply such as `{}`, or a repetition loop stored as content). Drops such long-term facts and
  * clears any slot whose summary is one, so the next summary pass can repopulate it cleanly.
  * @param {import('./store.js').NpcRecord} rec
  */
 function scrubNoise(rec) {
     const isNoise = text => isErrorNotice(text) || isEmptyReply(text);
     if (Array.isArray(rec.longTerm)) {
-        const kept = rec.longTerm.filter(e => !isNoise(e?.text));
+        const kept = rec.longTerm.filter(e => !isNoise(e?.text) && !isRunaway(e?.text));
         if (kept.length !== rec.longTerm.length) {
             dlog('scrub: dropped poisoned long-term', { id: rec.id, removed: rec.longTerm.length - kept.length });
             rec.longTerm = kept;

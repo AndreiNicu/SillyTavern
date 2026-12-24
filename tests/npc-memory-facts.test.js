@@ -4,6 +4,7 @@ import { isEmptyReply, parseFacts } from '../public/scripts/extensions/npc-memor
 const EMPTY = [
     '', '  \n ', 'NONE', 'none.', '(none)', '"NONE"', '{}', '[]', '{ }', '[\n]', 'null', 'undefined', 'N/A', 'n/a.', 'nothing',
     '---', '...', '```json\n{}\n```', '```\nNONE\n```', '{"facts": []}', '{"facts": ["NONE"], "count": 0}', '[""]',
+    'NONE\n---\n- Billy watched the house for a week.', '- none.\n\nThere is nothing new here.', '```\nN/A\nBilly waited.\n```',
 ];
 
 describe('isEmptyReply', () => {
@@ -36,5 +37,10 @@ describe('parseFacts', () => {
     });
     test('keeps facts that begin with a "nothing" word', () => {
         expect(parseFacts('None of them knew Anna lied.')).toEqual(['None of them knew Anna lied.']);
+    });
+    test('drops runaway lines and keeps the rest', () => {
+        const loop = 'He moved as though through water. ';
+        expect(parseFacts(`- Anna kept the key.\n- ${loop.repeat(4)}\n- ${'word '.repeat(150)}`)).toEqual(['Anna kept the key.']);
+        expect(parseFacts('Anna said no. No. No. No.')).toHaveLength(1);
     });
 });

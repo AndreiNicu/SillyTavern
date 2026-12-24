@@ -132,11 +132,55 @@ export function pendingCount() {
     return root().pending || 0;
 }
 
-/** Increment the captured-message counter; returns the new value. */
-export function bumpPending() {
+/** Add recorded messages to the counter; returns the new value. */
+export function bumpPending(count = 1) {
     const s = root();
-    s.pending = (s.pending || 0) + 1;
+    s.pending = Math.max(0, (s.pending || 0) + count);
     return s.pending;
+}
+
+/** Max message keys remembered as recorded; must exceed capture.js's COMMIT_WINDOW. */
+const MAX_COMMITTED = 100;
+
+/** Whether this captured reply (`message.extra.npcmem.key`) is already recorded. */
+export function isCommitted(key) {
+    return (root().committed ?? []).includes(key);
+}
+
+/** Remember a captured reply as recorded. */
+export function markCommitted(key) {
+    const s = root();
+    s.committed = [...(s.committed ?? []), key].slice(-MAX_COMMITTED);
+}
+
+/**
+ * Take back events of replies that are no longer part of the chat (swiped away
+ * or deleted). Events already folded into a summary stay: that cannot be undone.
+ * @param {Set<string>} activeKeys  Keys of the replies the chat shows now.
+ */
+export function dropInactive(activeKeys) {
+    const s = root();
+    const gone = e => e.key && !e.summarized && !activeKeys.has(e.key);
+    const dropped = new Set();
+    for (const rec of Object.values(s.npcs)) {
+        const stale = (rec.events ?? []).filter(gone);
+        if (!stale.length) continue;
+        rec.events = rec.events.filter(e => !gone(e));
+        for (const e of stale) dropped.add(e.key);
+        for (const [slotKey, withUser] of [['lastWithUser', true], ['lastAlone', false]]) {
+            if (rec.slots[slotKey]?.kind !== 'snippet') continue;
+            const last = rec.events.filter(e => e.withUser === withUser).pop();
+            rec.slots[slotKey] = last ? snippetSlot(last) : null;
+        }
+    }
+    // Forgotten here too, so that swiping back to one of them records it again.
+    s.committed = (s.committed ?? []).filter(key => activeKeys.has(key));
+    if (dropped.size) bumpPending(-dropped.size);
+}
+
+/** Placeholder slot made from an event, used until a summary replaces it. */
+function snippetSlot(event) {
+    return { ts: event.ts, summary: snippet(event.text), scene: event.scene, location: event.location, source: event.source, kind: 'snippet' };
 }
 
 /** Reset the captured-message counter (after a summary batch runs). */
@@ -149,6 +193,7 @@ export function clearAll() {
     const s = root();
     s.npcs = {};
     s.pending = 0;
+    s.committed = [];
 }
 
 /** Get the chat-compression marker, or null. */
@@ -250,7 +295,8 @@ export function clearLongTerm(id) {
  * (contract §6: withUser -> lastWithUser, else lastAlone).
  *
  * @param {string} id            NPC stable id.
- * @param {object} ev            { withUser, scene, location, text, source, ts }.
+ * @param {object} ev            { key, withUser, scene, location, text, source, ts }; `key`
+ *   names the reply it came from (see dropInactive).
  * @param {{ displayName?: string }} [meta]
  * @returns {NpcRecord}
  */
@@ -267,14 +313,14 @@ export function recordEvent(id, ev, meta = {}) {
         text: snippet(ev.text, EVENT_TEXT_LEN),
         summarized: false,
     };
+    if (ev.key) event.key = ev.key;
     rec.events.push(event);
     if (rec.events.length > MAX_EVENTS) rec.events.splice(0, rec.events.length - MAX_EVENTS);
 
     // Placeholder slot from the raw snippet; an LLM batch summary (summarize.js)
     // overwrites this with a real recap and sets kind: 'llm'.
-    const slot = { ts, summary: snippet(ev.text), scene: event.scene, location: event.location, source: event.source, kind: 'snippet' };
     if (rec.slots[event.withUser ? 'lastWithUser' : 'lastAlone']?.kind !== 'llm') {
-        rec.slots[event.withUser ? 'lastWithUser' : 'lastAlone'] = slot;
+        rec.slots[event.withUser ? 'lastWithUser' : 'lastAlone'] = snippetSlot(event);
     } else {
         // Keep the LLM summary; just refresh the timestamp until next batch.
         rec.slots[event.withUser ? 'lastWithUser' : 'lastAlone'].ts = ts;

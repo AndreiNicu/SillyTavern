@@ -4,7 +4,8 @@ const metadata = {};
 jest.unstable_mockModule('../public/script.js', () => ({ chat_metadata: metadata, saveMetadata: jest.fn() }));
 jest.unstable_mockModule('../public/scripts/extensions.js', () => ({ saveMetadataDebounced: jest.fn() }));
 
-const { captureFromMessage } = await import('../public/scripts/extensions/npc-memory/capture.js');
+const { captureFromMessage, commitCaptured, forgetCapture } = await import('../public/scripts/extensions/npc-memory/capture.js');
+const store = await import('../public/scripts/extensions/npc-memory/store.js');
 const { buildInjectionText } = await import('../public/scripts/extensions/npc-memory/injector.js');
 const { buildIndexFromEntries } = await import('../public/scripts/extensions/npc-memory/manifest-reader.js');
 
@@ -19,7 +20,9 @@ const IDS = 'anna_johansson, billy_carr, christine_johnson';
 
 /** Capture one narrator reply; returns the ids that got a record. */
 function capture(mes, index = manifest, presentIds = null) {
-    const result = captureFromMessage(0, index, {}, { chat: [{ name: 'Narrator', mes }], name1: 'Tom' }, false, presentIds);
+    const chat = [{ name: 'Narrator', mes }];
+    const result = captureFromMessage(0, index, {}, { chat, name1: 'Tom' }, false, presentIds);
+    commitCaptured(chat, index, 1);
     const stored = Object.keys(metadata.npcMemory?.npcs ?? {});
     expect(stored).toEqual(result.actors);
     return stored;
@@ -65,6 +68,7 @@ describe('replies that are not story text', () => {
     function stored(mes, name = 'Narrator') {
         const message = { name, mes };
         const result = captureFromMessage(0, manifest, {}, { chat: [message], name1: 'Tom' });
+        commitCaptured([message], manifest, 1);
         const npcs = Object.entries(metadata.npcMemory?.npcs ?? {});
         return { result, message, events: Object.fromEntries(npcs.map(([id, r]) => [id, r.events.map(e => e.text)])) };
     }
@@ -108,6 +112,100 @@ describe('replies that are not story text', () => {
         const { message } = stored('');
         message.mes = 'Anna waits.';
         expect(captureFromMessage(0, manifest, {}, { chat: [message] }).actors).toEqual(['anna_johansson']);
+    });
+});
+
+describe('swipes', () => {
+    const anna = tag({ actors: ['anna_johansson'] });
+    let chat;
+    const ctx = () => ({ chat, name1: 'Tom' });
+    const texts = (id = 'anna_johansson') => (store.getRecord(id)?.events ?? []).map(e => e.text);
+    const slot = () => store.getRecord('anna_johansson')?.slots.lastWithUser?.summary;
+    /** What SillyTavern does to the last message for a new swipe: `extra` is carried over. */
+    function generate(mes) {
+        const m = chat.at(-1);
+        m.swipe_info[m.swipe_id] = { extra: structuredClone(m.extra) };
+        m.swipe_id = m.swipes.length;
+        forgetCapture(m);
+        m.mes = mes;
+        m.swipes.push(mes);
+        captureFromMessage(chat.length - 1, manifest, {}, ctx());
+        m.swipe_info[m.swipe_id] = { extra: structuredClone(m.extra) };
+    }
+    function swipeTo(id) {
+        const m = chat.at(-1);
+        m.swipe_info[m.swipe_id] = { extra: structuredClone(m.extra) };
+        Object.assign(m, { swipe_id: id, mes: m.swipes[id], extra: structuredClone(m.swipe_info[id].extra) });
+    }
+    function reply(mes) {
+        chat.push({ name: 'Narrator', mes, swipe_id: 0, swipes: [mes], swipe_info: [] });
+        captureFromMessage(chat.length - 1, manifest, {}, ctx());
+    }
+    function send() {
+        chat.push({ is_user: true, mes: 'Hm.' });
+        return commitCaptured(chat, manifest, chat.length - 1);
+    }
+    beforeEach(() => { chat = []; });
+
+    test('a reply is recorded once the user answers it, and only once', () => {
+        reply(`Pinecone. ${anna}`);
+        expect(texts()).toEqual([]);
+        expect(send()).toBe(1);
+        expect(send()).toBe(0);
+        expect(texts()).toEqual(['Pinecone.']);
+    });
+    test('only the last of several swipes is recorded', () => {
+        reply(`Pinecone. ${anna}`);
+        generate(`Persimmon. ${anna}`);
+        generate(`Casserole. ${anna}`);
+        expect(send()).toBe(1);
+        expect(texts()).toEqual(['Casserole.']);
+    });
+    test('swiping back records the swipe that was chosen, with its own actors', () => {
+        reply(`Pinecone. ${anna}`);
+        generate(`Persimmon. ${tag({ actors: ['billy_carr'] })}`);
+        swipeTo(0);
+        send();
+        expect(texts()).toEqual(['Pinecone.']);
+        expect(texts('billy_carr')).toEqual([]);
+    });
+    test('changing the swipe after answering replaces the event', () => {
+        reply(`Pinecone. ${anna}`);
+        store.bumpPending(send());
+        chat.pop();
+        generate(`Persimmon. ${anna}`);
+        store.bumpPending(send());
+        expect([texts(), slot(), store.pendingCount()]).toEqual([['Persimmon.'], 'Persimmon.', 1]);
+        chat.pop();
+        swipeTo(0);
+        store.bumpPending(send());
+        expect([texts(), slot(), store.pendingCount()]).toEqual([['Pinecone.'], 'Pinecone.', 1]);
+    });
+    test('a deleted reply is taken back unless it is already summarized', () => {
+        reply(`Pinecone. ${anna}`);
+        send();
+        reply(`Persimmon. ${anna}`);
+        send();
+        store.getRecord('anna_johansson').events[0].summarized = true;
+        chat = [];
+        send();
+        expect(texts()).toEqual(['Pinecone.']);
+    });
+    test('edits made before answering are recorded', () => {
+        reply(`Pinecone. ${anna}`);
+        chat[0].mes = 'Acorn.';
+        send();
+        expect(texts()).toEqual(['Acorn.']);
+    });
+    test('a reply that credits nobody does not count toward a summary', () => {
+        reply(`Rain. ${tag({ actors: [] })}`);
+        expect(send()).toBe(0);
+    });
+    test('events from before keys existed are left alone', () => {
+        store.recordEvent('anna_johansson', { withUser: true, text: 'Old.' });
+        reply(`Pinecone. ${anna}`);
+        send();
+        expect(texts()).toEqual(['Old.', 'Pinecone.']);
     });
 });
 

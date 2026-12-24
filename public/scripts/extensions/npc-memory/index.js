@@ -18,10 +18,10 @@ import { callGenericPopup, POPUP_TYPE } from '../../popup.js';
 
 import { loadIndex } from './manifest-reader.js';
 import { resolvePresence } from './resolver.js';
-import { resolveNameToId } from './turntag.js';
+import { resolveNameToId, hasTag } from './turntag.js';
 import { ensureRecord, save as saveStore, allRecords, getRecord, bumpPending, resetPending, pendingCount, clearAll, getCompress } from './store.js';
 import { buildInjectionText, applyInjection, clearInjection } from './injector.js';
-import { captureFromMessage } from './capture.js';
+import { captureFromMessage, commitCaptured, forgetCapture } from './capture.js';
 import { runBatchSummary } from './summarize.js';
 import { compressChat, uncompressChat, applyRecapFromMarker } from './compress.js';
 import { openMemoryManager } from './manage.js';
@@ -170,9 +170,54 @@ function scenePresentIds(idx) {
     return ids;
 }
 
+/** Record the replies before `end` into the store and count them toward the next summary. */
+function commitBefore(end) {
+    const recorded = commitCaptured(getContext()?.chat ?? [], index, end);
+    if (recorded) bumpPending(recorded);
+    saveStore();
+}
+
 /**
- * CHARACTER_MESSAGE_RENDERED handler: capture the turn tag (or infer one) from
- * the finalized character message into the per-NPC store, and strip the tag.
+ * MESSAGE_SENT handler: the user answered, so the reply above is final. Runs
+ * before the next prompt is built, so that prompt already knows it.
+ * @param {number} messageId
+ */
+async function onMessageSent(messageId) {
+    if (!settings().enabled) return;
+    if (!index) await refreshIndex();
+    try {
+        commitBefore(messageId);
+        updateStatusUI();
+    } catch (err) {
+        console.warn(`${LOG} recording replies before message ${messageId} failed.`, err);
+    }
+}
+
+/**
+ * MESSAGE_SWIPED handler: read a swipe that never went through
+ * CHARACTER_MESSAGE_RENDERED (another greeting, or one of several swipes
+ * generated at once). When a new swipe is about to be generated, the message
+ * still carries the previous swipe's result, which must not pass for the new one's.
+ * @param {number} messageId
+ */
+async function onMessageSwiped(messageId) {
+    if (!settings().enabled) return;
+    if (!index) await refreshIndex();
+    const message = getContext()?.chat?.[messageId];
+    if (!message) return;
+    if (!(message.swipe_id < message.swipes?.length)) return forgetCapture(message);
+    if (message.extra?.npcmem && !hasTag(String(message.mes ?? ''))) return;
+    try {
+        captureFromMessage(messageId, index, settings(), getContext(), true, settings().sceneGating ? scenePresentIds(index) : null);
+    } catch (err) {
+        console.warn(`${LOG} capture failed for swiped message ${messageId}.`, err);
+    }
+}
+
+/**
+ * CHARACTER_MESSAGE_RENDERED handler: read the turn tag (or infer one) and strip
+ * it. The reply itself is recorded later, as it may still be swiped away; the
+ * ones before it (group chats, replies without a user turn between) are final.
  * @param {number} messageId
  */
 async function onCharacterMessage(messageId) {
@@ -185,12 +230,13 @@ async function onCharacterMessage(messageId) {
         const presentIds = settings().sceneGating ? scenePresentIds(index) : null;
         const result = captureFromMessage(messageId, index, settings(), getContext(), false, presentIds);
         if (result) setLastCapture(result);
-        saveStore();
+        commitBefore(messageId);
 
-        // Batched summarization: every N captured messages, fold pending events
-        // into real per-NPC recaps (contract §9).
-        if (settings().summarize && result) {
-            const n = bumpPending();
+        // Batched summarization: every N recorded messages, fold pending events
+        // into real per-NPC recaps (contract §9). Done here and not when the user
+        // sends, so it never delays or competes with the reply.
+        if (settings().summarize) {
+            const n = pendingCount();
             const every = Number(settings().summarizeEvery) > 0 ? Number(settings().summarizeEvery) : 4;
             if (n >= every) {
                 resetPending();
@@ -353,6 +399,10 @@ async function rescanMemory() {
             if (captureFromMessage(i, index, settings(), ctx, true)) captured++;
         }
 
+        // The last reply may still be swiped, so it waits for the next turn.
+        const last = chat.findLastIndex(m => m && !m.is_system);
+        commitCaptured(chat, index, chat[last]?.is_user ? chat.length : last, start);
+
         if (settings().summarize && captured > 0) {
             const personaName = ctx?.name1 || index.personas?.user?.name || '';
             await runBatchSummary(ctx, settings(), personaName);
@@ -466,6 +516,8 @@ export async function init() {
 
     eventSource.on(event_types.CHAT_CHANGED, onChatChanged);
     eventSource.on(event_types.WORLD_INFO_ACTIVATED, onWorldInfoActivated);
+    eventSource.on(event_types.MESSAGE_SENT, onMessageSent);
+    eventSource.on(event_types.MESSAGE_SWIPED, onMessageSwiped);
     // makeLast so the message is fully finalized/rendered before we capture.
     eventSource.makeLast(event_types.CHARACTER_MESSAGE_RENDERED, onCharacterMessage);
 

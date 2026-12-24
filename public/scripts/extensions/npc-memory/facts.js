@@ -49,15 +49,17 @@ export function isEmptyReply(text) {
     }
 }
 
+/** The same stretch of words three times in a row, with or without punctuation between. */
+const REPEATED_PHRASE = /(?<![\p{L}\p{N}])([\p{L}\p{N}].{10,200}?)(?:[\s\p{P}]+\1){2}(?![\p{L}\p{N}])/u;
+
 /**
- * True for a line no fact looks like: far too long, or a model stuck repeating
- * the same sentence.
+ * True when a model got stuck repeating itself.
  * @param {string} text
  * @returns {boolean}
  */
-export function isRunaway(text) {
+export function isLooping(text) {
     const s = String(text ?? '');
-    if (s.length > MAX_FACT_LEN) return true;
+    if (REPEATED_PHRASE.test(s.toLowerCase())) return true;
     const counts = new Map();
     for (const sentence of s.toLowerCase().split(/[.!?。！？]+/)) {
         const key = sentence.trim();
@@ -66,6 +68,15 @@ export function isRunaway(text) {
         if (counts.get(key) >= 3) return true;
     }
     return false;
+}
+
+/**
+ * True for a line no fact looks like: far too long, or a loop.
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function isRunaway(text) {
+    return String(text ?? '').length > MAX_FACT_LEN || isLooping(text);
 }
 
 /**

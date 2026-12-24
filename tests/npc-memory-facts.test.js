@@ -41,6 +41,8 @@ describe('parseFacts', () => {
     test('drops runaway lines and keeps the rest', () => {
         const loop = 'He moved as though through water. ';
         expect(parseFacts(`- Anna kept the key.\n- ${loop.repeat(4)}\n- ${'word '.repeat(150)}`)).toEqual(['Anna kept the key.']);
+        expect(parseFacts('he moved through the water '.repeat(5))).toEqual([]);
         expect(parseFacts('Anna said no. No. No. No.')).toHaveLength(1);
+        expect(parseFacts('Anna told Tom about the house, Rachel about the house and Zoe about the house.')).toHaveLength(1);
     });
 });

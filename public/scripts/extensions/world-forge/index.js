@@ -663,6 +663,10 @@ function getSceneData() {
     if (s.endMonth < 0 || s.endMonth > 11) s.endMonth = -1;
     if (typeof s.endYear !== 'number' || !Number.isFinite(s.endYear)) s.endYear = 1;
     s.endYear = Math.round(s.endYear);
+    // How far the last scan read (a chat length), and what it did to the day
+    // counter, so `rewindScan` can take it back.
+    if (!Number.isFinite(s.scannedTo) || s.scannedTo < 0) s.scannedTo = 0;
+    if (![s.lastScan?.from, s.lastScan?.day, s.lastScan?.added].every(Number.isFinite)) s.lastScan = null;
     if (!Array.isArray(s.present)) s.present = [];
     if (typeof s.director !== 'string') s.director = '';
     if (typeof s.inject !== 'boolean') s.inject = true;
@@ -2458,7 +2462,9 @@ async function refreshSceneFromChat() {
     // Scans overlap, so the day counter must only see what the last one did not:
     // otherwise the same night is counted by every scan that still reads it.
     const scannedTo = chat.length;
-    const newText = buildRecentTranscript(Math.min(getSceneData().scannedTo ?? 0, scannedTo));
+    const scannedFrom = Math.min(getSceneData().scannedTo, scannedTo);
+    const newText = buildRecentTranscript(scannedFrom);
+    const rewinds = scanRewinds;
     const earlier = transcript.slice(0, transcript.length - newText.length);
     const chatId = getCurrentChatId();
     await refreshWorldCast();
@@ -2479,6 +2485,7 @@ async function refreshSceneFromChat() {
     const reply = await callSmallLlm(prompt, SCENE_EXTRACT_MAX_TOKENS);
     // Otherwise this chat's people would land in the one opened meanwhile.
     if (getCurrentChatId() !== chatId) throw new Error('The chat changed during the scan; nothing was updated.');
+    if (rewinds !== scanRewinds) throw new Error('Messages were removed or swiped during the scan; nothing was updated.');
     const read = readSmallLlmJson('scene-tracker', reply, 'object');
     if (read.error) {
         throw new Error(`Could not parse the model reply. ${read.error}`);
@@ -2499,8 +2506,11 @@ async function refreshSceneFromChat() {
     }
     // Day only auto-advances once the user has opted in by setting a day (>= 1),
     // and only on explicit in-text time skips — never reset or started from a scan.
-    if (scene.day >= 1) scene.day += plausibleDayAdvance(parsed.dayAdvance, newText);
+    const added = scene.day >= 1 ? plausibleDayAdvance(parsed.dayAdvance, newText) : 0;
+    scene.day += added;
     scene.scannedTo = scannedTo;
+    // A re-scan with nothing new must not hide what the scan before it added.
+    if (newText) scene.lastScan = { from: scannedFrom, day: scene.day, added };
 
     const { removed, renamed } = applyScanToRoster(scene, parsed, roster, {
         transcript,
@@ -2526,10 +2536,33 @@ async function refreshSceneFromChat() {
 
 let autoScanInFlight = false;
 let lastAutoScanMsgCount = 0;
+/** Counts rewinds, so a scan can tell that the text it read is gone. */
+let scanRewinds = 0;
 
-/** Count of AI (non-user, non-system) messages currently in the chat. */
-function aiMessageCount() {
-    return Array.isArray(chat) ? chat.filter(m => m && !m.is_user && !m.is_system).length : 0;
+/**
+ * The messages from `index` on were deleted or swiped, or never came along into
+ * a branch. Whatever takes their place has not been scanned, and the days the
+ * last scan added may have come from them: take those back (unless the user
+ * changed the day since) and let the next scan read that stretch again.
+ * @param {number} index
+ */
+function rewindScan(index) {
+    scanRewinds++;
+    lastAutoScanMsgCount = Math.min(lastAutoScanMsgCount, aiMessageCount(index));
+    const scene = getSceneData();
+    if (scene.scannedTo <= index) return;
+    const last = scene.lastScan;
+    if (last && scene.day === last.day) scene.day -= last.added;
+    scene.scannedTo = Math.min(last?.from ?? index, index);
+    scene.lastScan = null;
+    saveSceneData();
+    updateSceneExtensionPrompt();
+    if (sceneOpen) renderScene();
+}
+
+/** Count of AI (non-user, non-system) messages in the chat, or in its first `end` messages. */
+function aiMessageCount(end = undefined) {
+    return Array.isArray(chat) ? chat.slice(0, end).filter(m => m && !m.is_user && !m.is_system).length : 0;
 }
 
 /**
@@ -4330,7 +4363,13 @@ export function init() {
     // Periodic presence re-scan, paced by AI messages (see maybeAutoScan). Reset
     // the per-chat cadence baseline whenever the chat changes.
     eventSource.on(event_types.MESSAGE_RECEIVED, maybeAutoScan);
-    eventSource.on(event_types.CHAT_CHANGED, () => { lastAutoScanMsgCount = aiMessageCount(); });
+    eventSource.on(event_types.CHAT_CHANGED, () => {
+        // A branch keeps the scene record of the longer chat it was made from.
+        if (getCurrentChatId()) rewindScan(chat.length);
+        lastAutoScanMsgCount = aiMessageCount();
+    });
+    eventSource.on(event_types.MESSAGE_DELETED, () => rewindScan(chat.length));
+    eventSource.on(event_types.MESSAGE_SWIPED, messageId => rewindScan(Number(messageId)));
     // Defer DOM wiring until the document is ready so #extensionsMenu exists.
     const initUI = () => { initKeyMomentsUI(); initSceneTrackerUI(); };
     if (document.readyState === 'loading') {

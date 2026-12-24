@@ -14,7 +14,7 @@
  */
 
 import { allRecords, addLongTerm, isErrorNotice } from './store.js';
-import { isEmptyReply, isRunaway, parseFacts, parseLines } from './facts.js';
+import { isEmptyReply, isLooping, isRunaway, parseFacts, parseLines } from './facts.js';
 import { dlog } from './debug.js';
 
 const LOG = '[npc-memory]';
@@ -85,7 +85,7 @@ async function summarizeRecord(rec, ctx, settings, personaName, isCurrent) {
         const prev = prevSlot?.kind === 'llm' ? prevSlot.summary : '';
         const summary = await callSummary(ctx, rec.displayName, prev, evs, label, settings, who);
         if (!isCurrent()) return done;
-        if (summary) {
+        if (summary && !isLooping(summary)) {
             const last = evs[evs.length - 1];
             rec.slots[slotKey] = {
                 ts: last.ts, summary, scene: last.scene, location: last.location,
@@ -177,7 +177,9 @@ function scrubNoise(rec) {
         }
     }
     for (const key of ['lastWithUser', 'lastAlone']) {
-        if (rec.slots?.[key] && isNoise(rec.slots[key].summary)) {
+        const slot = rec.slots?.[key];
+        // Snippets are quoted from the chat, where a repeated line can be real.
+        if (slot && (isNoise(slot.summary) || (slot.kind === 'llm' && isLooping(slot.summary)))) {
             dlog('scrub: cleared poisoned slot', { id: rec.id, slot: key });
             rec.slots[key] = null;
         }
@@ -202,7 +204,7 @@ async function callSummary(ctx, name, prev, evs, label, settings, who) {
 /**
  * Extract new, durable long-term facts/moments from the events. Returns an array
  * of one-line memory strings (empty when the model found none), or null when the
- * request failed.
+ * request failed or the reply was nothing but runaway lines.
  */
 async function extractLongTerm(ctx, name, existing, evs, who, settings) {
     const lines = evs.map(e => `- ${e.text}`).join('\n');
@@ -224,7 +226,9 @@ async function extractLongTerm(ctx, name, existing, evs, who, settings) {
         'Output each as its own short, self-contained line in past tense (no bullets, no preamble). ' +
         'If there is nothing genuinely significant and new, reply with exactly: NONE';
     const out = await requestLLM(ctx, settings, `${instruction}\n\n${known}Events (oldest first):\n${lines}`, summaryTokens(settings), name);
-    return out === null ? null : parseFacts(out);
+    if (out === null) return null;
+    const facts = parseFacts(out);
+    return facts.length || !parseLines(out).length ? facts : null;
 }
 
 function summaryTokens(settings) {

@@ -193,6 +193,13 @@ async function onMessageSent(messageId) {
     }
 }
 
+/** MESSAGE_DELETED handler: take back what the deleted replies added, before the next prompt. */
+function onMessageDeleted() {
+    if (!settings().enabled) return;
+    commitBefore(0);
+    updateStatusUI();
+}
+
 /**
  * MESSAGE_SWIPED handler: read a swipe that never went through
  * CHARACTER_MESSAGE_RENDERED (another greeting, or one of several swipes
@@ -391,6 +398,9 @@ async function rescanMemory() {
 
     const done = progressToast('Rescanning… reinitializing NPC memory.');
     let captured = 0;
+    // The last reply may still be swiped, so it waits for the next turn.
+    const last = chat.findLastIndex(m => m && !m.is_system);
+    const waiting = last >= 0 && !chat[last].is_user;
     try {
         clearAll();
         for (let i = start; i < chat.length; i++) {
@@ -399,9 +409,7 @@ async function rescanMemory() {
             if (captureFromMessage(i, index, settings(), ctx, true)) captured++;
         }
 
-        // The last reply may still be swiped, so it waits for the next turn.
-        const last = chat.findLastIndex(m => m && !m.is_system);
-        commitCaptured(chat, index, chat[last]?.is_user ? chat.length : last, start);
+        commitCaptured(chat, index, waiting ? last : chat.length, start);
 
         if (settings().summarize && captured > 0) {
             const personaName = ctx?.name1 || index.personas?.user?.name || '';
@@ -413,7 +421,7 @@ async function rescanMemory() {
         done();
     }
     updateStatusUI();
-    toast(`Rescanned ${captured} message(s); memory reinitialized.`);
+    toast(`Rescanned ${captured} message(s); memory reinitialized.${waiting ? ' The newest reply is added once you answer it.' : ''}`);
 }
 
 /**
@@ -518,6 +526,7 @@ export async function init() {
     eventSource.on(event_types.WORLD_INFO_ACTIVATED, onWorldInfoActivated);
     eventSource.on(event_types.MESSAGE_SENT, onMessageSent);
     eventSource.on(event_types.MESSAGE_SWIPED, onMessageSwiped);
+    eventSource.on(event_types.MESSAGE_DELETED, onMessageDeleted);
     // makeLast so the message is fully finalized/rendered before we capture.
     eventSource.makeLast(event_types.CHARACTER_MESSAGE_RENDERED, onCharacterMessage);
 

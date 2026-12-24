@@ -1521,7 +1521,7 @@ function activateNaturalOrder(members, input, lastMessage, allowSelfResponses, i
 export function isDirectorCharacter(character) {
     if (!character?.avatar) return false;
     const cardTags = [character.data?.tags, character.tags].flatMap(t => Array.isArray(t) ? t : []);
-    if (cardTags.some(t => EMBEDDED_DIRECTOR_TAG_NAMES.some(name => equalsIgnoreCaseAndAccents(String(t), name)))) return true;
+    if (cardTags.some(t => EMBEDDED_DIRECTOR_TAG_NAMES.some(name => equalsIgnoreCaseAndAccents(String(t).trim(), name)))) return true;
     const charTagIds = tag_map[character.avatar];
     if (!Array.isArray(charTagIds) || charTagIds.length === 0) return false;
     const directorTagIds = tags

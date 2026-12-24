@@ -516,7 +516,7 @@ export class ConnectionManagerRequestService {
                         if (!overridePayload.custom_connection) throw new Error('This profile excludes its Custom connection. Supply a complete custom_connection override.');
                         customConnection = overridePayload.custom_connection;
                     } else if (customConnection === undefined && selectedApiMap.source === 'custom') {
-                        const preset = includePreset ? getPresetManager('openai')?.getCompletionPresetByName(profile.preset) : {};
+                        const preset = includePreset && profile.preset ? getPresetManager('openai')?.getCompletionPresetByName(profile.preset) : {};
                         customConnection = resolveLegacyCustomConnection(oai_settings, profile, preset ?? {}, secret_state[SECRET_KEYS.CUSTOM]?.find(item => item.active)?.id ?? null);
                     }
                     if (customConnection) {

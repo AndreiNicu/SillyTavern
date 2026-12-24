@@ -1,0 +1,160 @@
+import { describe, test, expect } from '@jest/globals';
+import { SCENE_ABSENCE_GRACE, applyScanToRoster, buildCastIds, castPromptLines, locationChanged } from '../public/scripts/extensions/world-forge/scene-roster.js';
+
+const npcs = [
+    ['anna_johansson', 'Anna Johansson', 'Anna', 'mom', 'Johansson'],
+    ['christine_johnson', 'Christine Johnson', 'Christine', 'Mrs. Johnson', 'the CEO', 'Johnson'],
+    ['rachel_johnson', 'Rachel Johnson', 'Rachel', 'Johnson'],
+    ['judy_prescott', 'Judy Prescott', 'Judy', 'the waitress'],
+    ['zoe_quinn', 'Zoe Quinn', 'Zoe'],
+].map(([id, displayName, ...aliases]) => ({ id, displayName, aliases }));
+
+/** A solo Director world unless overridden. */
+function context(overrides = {}) {
+    const ctx = { npcs, userName: 'Andrei', userAliases: ['Andrei', '{{user}}'], ownCards: [], ...overrides };
+    return { ids: buildCastIds(ctx.npcs), ...ctx };
+}
+
+/** Run one scan; `before` and `listed` are "Name" or "Name:role" strings. */
+function scan(before, listed, { ctx = context(), left = [], ...options } = {}) {
+    const person = text => {
+        const [name, role = 'npc'] = text.split(':');
+        return { name, role };
+    };
+    const scene = { present: before.map(p => (typeof p === 'string' ? person(p) : p)) };
+    const result = applyScanToRoster(scene, { present: listed.map(p => (typeof p === 'string' ? person(p) : p)), left }, ctx, options);
+    return { ...result, scene, present: scene.present.map(p => `${p.name}:${p.role}`) };
+}
+
+describe('roles', () => {
+    test('the player is always the user, whatever the scan guessed', () => {
+        expect(scan([], ['Andrei:character']).present).toEqual(['Andrei:user']);
+        expect(scan([], ['Andrei Petrov:npc']).present).toEqual(['Andrei Petrov:user']);
+        expect(scan([], ['{{user}}:npc']).present).toEqual(['Andrei:user']);
+        expect(scan(['Andrei:character'], []).present).toEqual(['Andrei:user']);
+    });
+
+    test('the active persona counts when the manifest names somebody else', () => {
+        expect(scan([], ['Mara:character'], { ctx: context({ userName: 'Mara' }) }).present).toEqual(['Mara:user']);
+    });
+
+    test('a cast member is never the user', () => {
+        expect(scan([], ['Anna:user']).present).toEqual(['Anna Johansson:npc']);
+    });
+
+    test('someone related to the player is not the player', () => {
+        expect(scan(['Andrei:user'], ['Andrei\'s boss:npc']).present).toEqual(['Andrei:user', 'Andrei\'s boss:npc']);
+    });
+
+    test('only people with their own card are characters', () => {
+        expect(scan([], ['Anna:character', 'Zoe:character']).present).toEqual(['Anna Johansson:npc', 'Zoe Quinn:npc']);
+        const group = context({ ownCards: ['Anna', 'World Director'] });
+        expect(scan([], ['Anna:npc', 'Zoe:character'], { ctx: group }).present).toEqual(['Anna Johansson:character', 'Zoe Quinn:npc']);
+    });
+
+    test('the scanned role stands when the cards say nothing', () => {
+        expect(scan([], ['Anna:character', 'Zoe:npc'], { ctx: context({ ownCards: null }) }).present)
+            .toEqual(['Anna Johansson:character', 'Zoe Quinn:npc']);
+    });
+});
+
+describe('names', () => {
+    test('known people get their manifest name, and rows for the same person merge', () => {
+        const { scene, renamed } = scan([
+            { name: 'Anna', role: 'npc', mood: 'calm' },
+            { name: 'Anna Johansson', role: 'npc', clothing: 'apron' },
+        ], ['Mrs. Johnson']);
+        expect(scene.present).toEqual([
+            expect.objectContaining({ name: 'Anna Johansson', mood: 'calm', clothing: 'apron' }),
+            expect.objectContaining({ name: 'Christine Johnson' }),
+        ]);
+        expect(renamed).toEqual([['Anna', 'Anna Johansson'], ['Mrs. Johnson', 'Christine Johnson']]);
+    });
+
+    test('a surname the scan made up falls back to the known first name', () => {
+        expect(scan([], ['Christine Whitmore'], { transcript: 'World: Christine smiles.' }).present).toEqual(['Christine Johnson:npc']);
+    });
+
+    test('a full name the story uses stays its own person', () => {
+        expect(scan([], ['Christine Whitmore'], { transcript: 'World: Christine\nWhitmore smiles.' }).present).toEqual(['Christine Whitmore:npc']);
+        expect(scan([], ['Anna\'s mother', 'Anna’s mother-in-law']).present).toEqual(['Anna\'s mother:npc', 'Anna’s mother-in-law:npc']);
+    });
+
+    test('a phantom already on the list no longer absorbs the real character', () => {
+        let scene = { present: [{ name: 'Christine Whitmore', role: 'character' }] };
+        for (let i = 0; i < SCENE_ABSENCE_GRACE; i++) {
+            scene = scan(scene.present, ['Christine']).scene;
+        }
+        expect(scene.present.map(p => p.name)).toEqual(['Christine Johnson']);
+    });
+
+    test('descriptive and shared aliases do not rename anyone', () => {
+        expect(scan([], ['the waitress', 'mom', 'Johnson']).present).toEqual(['the waitress:npc', 'mom:npc', 'Johnson:npc']);
+    });
+
+    test('without a manifest, shorter and longer names still match', () => {
+        const ctx = context({ npcs: [], userAliases: [], ownCards: null });
+        expect(scan(['Mara'], ['Mara Voss:npc', 'Andrei:character'], { ctx }).present).toEqual(['Mara:npc', 'Andrei:user']);
+    });
+});
+
+describe('departures', () => {
+    const diner = ['Andrei:user', 'Marlene', 'Man in work shirt', 'Anna Johansson'];
+
+    test('moving on drops unlisted extras but not a quiet companion', () => {
+        const { present, removed } = scan(diner, ['Andrei:user'], { moved: true });
+        expect(present).toEqual(['Andrei:user', 'Anna Johansson:npc']);
+        expect(removed).toBe(2);
+    });
+
+    test('a cast member left behind is gone by the next scan', () => {
+        const { scene } = scan(diner, ['Andrei:user'], { moved: true });
+        expect(scan(scene.present, ['Andrei:user']).present).toEqual(['Andrei:user']);
+        expect(scan(scene.present, ['Anna']).present).toEqual(['Andrei:user', 'Anna Johansson:npc']);
+    });
+
+    test('an extra listed after the move came along', () => {
+        expect(scan(diner, ['Marlene'], { moved: true }).present).toContain('Marlene:npc');
+    });
+
+    test('without a move, extras keep their grace', () => {
+        let present = scan(diner, []).scene.present;
+        expect(present).toHaveLength(4);
+        for (let i = 1; i < SCENE_ABSENCE_GRACE; i++) present = scan(present, []).scene.present;
+        expect(present.map(p => p.name)).toEqual(['Andrei']);
+    });
+
+    test('a cut-off reply drops nobody by silence', () => {
+        expect(scan(diner, [], { moved: true, partial: true }).present).toHaveLength(4);
+        expect(scan(diner, [], { left: ['Marlene'], partial: true }).present).toHaveLength(3);
+    });
+
+    test('without a manifest, a move drops nobody at once', () => {
+        expect(scan(diner, [], { moved: true, ctx: context({ npcs: [] }) }).present).toHaveLength(4);
+    });
+
+    test('a departure works under any known name, and never removes the player', () => {
+        expect(scan(diner, [], { left: ['Anna', 'Andrei'] }).present).toEqual(['Andrei:user', 'Marlene:npc', 'Man in work shirt:npc']);
+    });
+
+    test('a group member with their own card stays through a lull', () => {
+        let present = [{ name: 'Anna Johansson', role: 'character' }];
+        for (let i = 0; i <= SCENE_ABSENCE_GRACE; i++) present = scan(present, [], { ctx: context({ ownCards: ['Anna'] }) }).scene.present;
+        expect(present).toHaveLength(1);
+    });
+});
+
+test('locationChanged ignores rewording', () => {
+    expect(locationChanged('Pearl\'s Diner', 'Anna\'s kitchen')).toBe(true);
+    expect(locationChanged('The Rusty Nail', 'the back room of the Rusty Nail')).toBe(false);
+    expect(locationChanged('Anna\'s kitchen', 'Kitchen, Johansson house')).toBe(false);
+    expect(locationChanged('', 'Anna\'s kitchen')).toBe(false);
+    expect(locationChanged('Anna\'s kitchen', undefined)).toBe(false);
+});
+
+test('castPromptLines names the player and the cast, or nothing', () => {
+    const text = castPromptLines(context()).join('\n');
+    expect(text).toContain('"Andrei"');
+    expect(text).toContain('Christine Johnson');
+    expect(castPromptLines(context({ npcs: [], userName: '' }))).toEqual([]);
+});

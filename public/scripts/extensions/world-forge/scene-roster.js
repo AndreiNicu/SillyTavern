@@ -1,0 +1,250 @@
+/**
+ * Scene Tracker roster rules: who a scanned name refers to, which role they
+ * have, and who is dropped after a scan. The world's [[NPC_MANIFEST]] decides
+ * where it can (WORLD_FORGE_SYNC §6); the side LLM's guess is the fallback.
+ * Pure (no SillyTavern imports) so it stays unit-testable.
+ */
+
+/**
+ * Absence grace: how many consecutive scans an NPC may go unlisted, without an
+ * explicit departure, before being dropped. Guards against a quietly-present
+ * character flickering out just because the last messages didn't name them.
+ */
+export const SCENE_ABSENCE_GRACE = 3;
+
+/** Names the side LLM may give the player instead of their real one. */
+const GENERIC_USER_NAMES = ['user', '{{user}}', 'you'];
+
+const STAT_FIELDS = ['health', 'condition', 'clothing', 'mood', 'lastLocation'];
+
+/** Words that say nothing about which place a location text means. */
+const LOCATION_FILLER = new Set(['the', 'a', 'an', 'at', 'in', 'on', 'of', 'and', 'by', 'near', 'to', 'from', 'inside', 'outside', 's']);
+
+/** @typedef {{id: string, displayName: string, aliases: string[]}} CastRecord */
+/**
+ * @typedef {object} RosterContext
+ * @property {CastRecord[]} npcs  Manifest cast; empty when the world ships none.
+ * @property {Map<string, string>} ids  From `buildCastIds(npcs)`.
+ * @property {string} userName  The active persona's name.
+ * @property {string[]} userAliases  `personas.user` name and aliases.
+ * @property {string[]|null} ownCards  Names of the character cards that play
+ *   themselves. null = unknown, so the scanned role is trusted.
+ */
+
+const nameKey = name => String(name ?? '').trim().toLowerCase();
+const words = name => nameKey(name).split(/\s+/).filter(Boolean);
+
+/**
+ * Lookup of lowercased display name / alias → npc id. Display names outrank
+ * aliases, and a name several npcs share maps to '' (it identifies nobody):
+ * the same rule as npc-memory's `resolveNameToId`; keep the two in step.
+ * @param {CastRecord[]} records
+ * @returns {Map<string, string>}
+ */
+export function buildCastIds(records) {
+    const collect = namesOf => {
+        const ids = new Map();
+        for (const r of records) {
+            for (const n of namesOf(r)) {
+                const key = nameKey(n);
+                if (key) ids.set(key, ids.has(key) && ids.get(key) !== r.id ? '' : r.id);
+            }
+        }
+        return ids;
+    };
+    return new Map([...collect(r => r.aliases), ...collect(r => [r.displayName])]);
+}
+
+/** True when the name is one the player is known by. */
+function isUserName(name, ctx) {
+    const key = nameKey(name);
+    if (!key) return false;
+    if (key === nameKey(ctx.userName)) return true;
+    if (ctx.ids.get(key)) return false;
+    if (GENERIC_USER_NAMES.includes(key)) return true;
+    // Aliases like "the boy" describe the player but could be any extra.
+    return ctx.userAliases.some(a => nameKey(a) === key && !/^\p{Ll}/u.test(String(a).trim()));
+}
+
+/**
+ * The manifest record a name stands for, or null. Descriptive aliases ("the
+ * waitress") are not enough: an extra in another diner matches them too, so the
+ * name must share a word with the display name.
+ * @param {string} name
+ * @param {RosterContext} ctx
+ * @returns {CastRecord|null}
+ */
+function castRecordFor(name, ctx) {
+    const id = ctx.ids.get(nameKey(name));
+    const record = id ? ctx.npcs.find(r => r.id === id) : null;
+    if (!record?.displayName) return null;
+    const own = new Set(words(record.displayName));
+    return words(name).some(w => own.has(w)) ? record : null;
+}
+
+/**
+ * The manifest record behind a scanned name. A full name the transcript never
+ * uses was made up by the side LLM, so it falls back to the first name
+ * ("Christine Whitmore" for Christine Johnson). A full name the story does use
+ * stays its own person.
+ */
+function scannedCastRecord(name, ctx, transcript) {
+    const record = castRecordFor(name, ctx);
+    if (record || ctx.ids.has(nameKey(name))) return record;
+    const parts = words(name);
+    // "Anna's mother" is somebody else, whether or not the text says so.
+    if (parts.length < 2 || parts.some(w => /['’]s?$/.test(w))) return null;
+    const text = words(transcript).join(' ');
+    return text.includes(parts.join(' ')) ? null : castRecordFor(parts[0], ctx);
+}
+
+/** One name is the other plus more words ("Anna" / "Anna Larsson"), possessives excluded. */
+function sameName(a, b) {
+    const [x, y] = [nameKey(a), nameKey(b)];
+    if (!x || !y) return false;
+    const [shorter, longer] = x.length <= y.length ? [x, y] : [y, x];
+    return x === y || longer.startsWith(`${shorter} `);
+}
+
+/** Whether two roster names mean the same person. */
+function samePerson(a, b, ctx) {
+    const [userA, userB] = [isUserName(a, ctx), isUserName(b, ctx)];
+    if (userA && userB) return true;
+    const [castA, castB] = [castRecordFor(a, ctx), castRecordFor(b, ctx)];
+    if ((userA && castB) || (userB && castA)) return false;
+    if (castA && castB) return castA.id === castB.id;
+    return sameName(a, b);
+}
+
+/** The role of a scanned person: known facts first, the side LLM's guess last. */
+function roleFor(name, guess, ctx) {
+    // The second test covers a fuller name than the persona's ("Andrei Petrov").
+    if (isUserName(name, ctx) || samePerson(ctx.userName, name, ctx)) return 'user';
+    // A nickname the manifest doesn't list: believe the scan.
+    if (guess === 'user' && !castRecordFor(name, ctx)) return 'user';
+    if (ctx.ownCards) return ctx.ownCards.some(card => samePerson(card, name, ctx)) ? 'character' : 'npc';
+    return guess === 'character' ? 'character' : 'npc';
+}
+
+/**
+ * Whether the scene moved somewhere else. Locations are free text the side LLM
+ * rewords from scan to scan, so any shared significant word means the same place.
+ * @param {string} before
+ * @param {string} after
+ * @returns {boolean}
+ */
+export function locationChanged(before, after) {
+    const significant = text => (String(text ?? '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
+        .filter(w => !LOCATION_FILLER.has(w));
+    const old = new Set(significant(before));
+    const now = significant(after);
+    return old.size > 0 && now.length > 0 && !now.some(w => old.has(w));
+}
+
+/**
+ * Prompt lines naming the player and the world's cast, so the side LLM uses
+ * their real names. Empty when neither is known.
+ * @param {RosterContext} ctx
+ * @returns {string[]}
+ */
+export function castPromptLines(ctx) {
+    const lines = [];
+    if (nameKey(ctx.userName)) lines.push(`The user is "${ctx.userName.trim()}" (role "user").`);
+    const names = [...new Set(ctx.npcs.map(r => r.displayName).filter(Boolean))];
+    if (names.length) {
+        lines.push(
+            `Known characters of this world: ${names.join(', ')}.`,
+            'When the transcript means one of them, write the name exactly as in this list. Name anyone else as the transcript does,',
+            'and never give them a surname it does not mention. Being on this list does not mean they are in the scene.',
+        );
+    }
+    return lines;
+}
+
+/**
+ * Merge one scan into the scene's `present` list and drop whoever is gone.
+ *
+ * - Known names are stored as the manifest writes them, including rows already
+ *   there under a shorter name.
+ * - "left" drops a person at once; the player is never removed.
+ * - An unlisted NPC is dropped after SCENE_ABSENCE_GRACE scans. When the scene
+ *   moved, an unlisted extra (someone outside the cast) is dropped at once; a
+ *   cast member gets one more scan, since a quiet companion may have come along.
+ * - A reply cut off by the token budget (`partial`) only lists the people it got
+ *   to, so nobody's absence from it counts.
+ *
+ * @param {{present: object[]}} scene  Mutated in place.
+ * @param {{present?: any, left?: any}} parsed  The side LLM's reply.
+ * @param {RosterContext} ctx
+ * @param {{transcript?: string, moved?: boolean, partial?: boolean}} [options]
+ * @returns {{removed: number, renamed: [string, string][]}}
+ */
+export function applyScanToRoster(scene, parsed, ctx, { transcript = '', moved = false, partial = false } = {}) {
+    /** @type {[string, string][]} */
+    const renamed = [];
+
+    /** @type {object[]} */
+    const rows = [];
+    for (const person of scene.present) {
+        if (!person) continue;
+        const record = isUserName(person.name, ctx) ? null : castRecordFor(person.name, ctx);
+        if (record && person.name !== record.displayName) {
+            renamed.push([person.name, record.displayName]);
+            person.name = record.displayName;
+        }
+        const twin = record && rows.find(p => p.name === person.name);
+        if (!twin) { rows.push(person); continue; }
+        for (const field of STAT_FIELDS) if (!twin[field] && person[field]) twin[field] = person[field];
+    }
+
+    const seen = new Set();
+    for (const raw of Array.isArray(parsed.present) ? parsed.present : []) {
+        const scanned = String(raw?.name ?? '').trim();
+        if (!scanned) continue;
+        let name = scanned;
+        if (isUserName(scanned, ctx)) {
+            if (GENERIC_USER_NAMES.includes(nameKey(scanned))) name = ctx.userName || scanned;
+        } else {
+            name = scannedCastRecord(scanned, ctx, transcript)?.displayName ?? scanned;
+        }
+
+        let person = rows.find(p => samePerson(p.name, name, ctx));
+        if (!person) {
+            person = { name };
+            rows.push(person);
+            if (name !== scanned) renamed.push([scanned, name]);
+        }
+        person.role = roleFor(person.name, raw.role, ctx);
+        seen.add(person);
+        if (person.role === 'user') continue;
+        for (const field of STAT_FIELDS) {
+            const value = String(raw[field] ?? '').trim();
+            if (value) person[field] = value;
+        }
+    }
+
+    const left = (Array.isArray(parsed.left) ? parsed.left : [])
+        .map(n => String(n ?? '').trim())
+        .filter(Boolean)
+        .map(n => (isUserName(n, ctx) ? n : scannedCastRecord(n, ctx, transcript)?.displayName ?? n));
+
+    const kept = rows.filter(person => {
+        // Unlisted rows may carry a wrong role from an earlier scan, and a wrong
+        // "character" or "user" would never expire.
+        person.role = roleFor(person.name, person.role, ctx);
+        if (person.role === 'user') return true;
+        if (left.some(n => samePerson(n, person.name, ctx))) return false;
+        if (seen.has(person)) { person.missesScans = 0; return true; }
+        if (partial) return true;
+        // Main characters stay: their absence is far more likely to be a lull.
+        if (person.role !== 'npc') return true;
+        // Without a manifest there is no telling extras from cast.
+        if (moved && ctx.npcs.length && !castRecordFor(person.name, ctx)) return false;
+        person.missesScans = (person.missesScans || 0) + 1;
+        if (moved) person.missesScans = Math.max(person.missesScans, SCENE_ABSENCE_GRACE - 1);
+        return person.missesScans < SCENE_ABSENCE_GRACE;
+    });
+    const removed = rows.length - kept.length;
+    scene.present = kept;
+    return { removed, renamed };
+}

@@ -139,5 +139,3 @@ workers at once saturated a 16-thread machine.
 - **`scripts/sync-contracts.sh --check` reports false drift on Windows** when git
   checked `contracts/` out with CRLF (`core.autocrlf=true`): it compares bytes.
   Confirm with `diff --strip-trailing-cr` before believing it.
-- **`console` shows `Preset undefined not found`** after `setup` on 1.20.1. It appears
-  without any change of yours and did not affect the flow above.

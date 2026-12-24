@@ -126,18 +126,16 @@ async function onWorldInfoActivated(activatedEntries) {
             ensureRecord(id, { displayName: index.byId.get(id)?.displayName });
         }
         saveStore();
-        if (settings().inject) {
-            const ctx = getContext();
-            const personaName = ctx?.name1 || index.personas?.user?.name || '';
-            const queryText = recentQueryText(ctx);
-            injected = buildInjectionText(candidates, index, settings(), getRecord, {
-                sceneId: presence.sceneId, personaName, queryText,
-                inSceneIds: useScene ? sceneIds : null,
-            });
-            await applyInjection(injected, settings());
-        } else {
-            await clearInjection();
-        }
+    }
+    if (settings().inject) {
+        const ctx = getContext();
+        const personaName = ctx?.name1 || index.personas?.user?.name || '';
+        const queryText = recentQueryText(ctx);
+        injected = buildInjectionText(candidates, index, settings(), getRecord, {
+            sceneId: presence.sceneId, personaName, queryText,
+            inSceneIds: useScene ? sceneIds : null,
+        });
+        await applyInjection(injected, settings()); // '' clears
     } else {
         await clearInjection();
     }

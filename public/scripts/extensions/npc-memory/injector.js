@@ -24,7 +24,8 @@ export const INJECT_KEY = 'npc_memory';
  * Build the injection text for the present NPCs. Returns '' when there is
  * nothing worth injecting (so the prompt stays clean).
  *
- * @param {string[]} npcIds      Present NPC ids.
+ * @param {string[]} npcIds      Present NPC ids; may be empty, which leaves only
+ *   the turn-tag instruction.
  * @param {import('./manifest-reader.js').NpcMemoryIndex} index
  * @param {object} settings
  * @param {(id:string)=>(object|undefined)} [getRecord]  Store accessor.
@@ -32,8 +33,7 @@ export const INJECT_KEY = 'npc_memory';
  * @returns {string}
  */
 export function buildInjectionText(npcIds, index, settings, getRecord = () => undefined, extra = {}) {
-    if (!Array.isArray(npcIds) || npcIds.length === 0) return '';
-
+    npcIds = Array.isArray(npcIds) ? npcIds : [];
     const cap = Number(settings.maxNpcs) > 0 ? Number(settings.maxNpcs) : npcIds.length;
     const present = npcIds.slice(0, cap);
     const lines = [];
@@ -96,19 +96,14 @@ export function buildInjectionText(npcIds, index, settings, getRecord = () => un
     let block = lines.length ? `[NPC Memory]\n${lines.join('\n')}` : '';
 
     // Turn-tag emit-instruction (consumer-owned lever, contract §7 step 1).
-    if (settings.emitTag !== false) {
+    // Needed on every turn, also when no NPC is relevant yet: the reply may bring
+    // one in.
+    if (settings.emitTag !== false && index.byId.size > 0) {
         const allIds = [...index.byId.keys()];
         const sceneIds = [...new Set([...index.sceneByUid.values()].map(s => s.id))];
         const personaName = extra.personaName || index.personas?.user?.name || '';
-        // When an authoritative scene roster is known, only offer ids for NPCs
-        // actually in scene as "actors" candidates. `present` may also include
-        // NPCs merely mentioned/activated this turn (e.g. referenced in dialogue)
-        // whose "now" line we still want injected, but they didn't act — offering
-        // them here invites the model to (wrongly) tag them as acting too.
-        const actorVocab = (extra.inSceneIds && extra.inSceneIds.size > 0)
-            ? present.filter(id => extra.inSceneIds.has(id))
-            : present;
-        const instr = buildEmitInstruction(actorVocab, allIds, sceneIds, personaName);
+        const inScene = hasRoster ? allIds.filter(id => extra.inSceneIds.has(id)) : [];
+        const instr = buildEmitInstruction(inScene, allIds, sceneIds, personaName);
         block = block ? `${block}\n\n${instr}` : `[NPC Memory]\n${instr}`;
     }
 

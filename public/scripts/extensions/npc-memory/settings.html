@@ -35,6 +35,10 @@
                 <input id="npcmem_striptags" type="checkbox">
                 <span>Strip turn tags from stored messages</span>
             </label>
+            <label class="checkbox_label" for="npcmem_dropleaked" title="Some providers send the model's planning as the reply. It stays in the chat, but later prompts leave it out. Only in chats with known NPCs.">
+                <input id="npcmem_dropleaked" type="checkbox">
+                <span>Leave replies that are only leaked planning out of prompts</span>
+            </label>
             <label class="checkbox_label" for="npcmem_summarize">
                 <input id="npcmem_summarize" type="checkbox">
                 <span>Summarize memories with the LLM (batched)</span>

@@ -12,7 +12,7 @@ import { requestLLM } from './summarize.js';
 import { getCompress, setCompress, clearCompress } from './store.js';
 import { snippet } from './store.js';
 import { DEFAULT_RECAP_TOKENS, MIN_RECAP_TOKENS, extendRecap, joinParts } from './recap.js';
-import { stripReasoning } from './reasoning.js';
+import { stripReasoning, isLeakedReply } from './reasoning.js';
 import { stripTags } from './turntag.js';
 import { dlog } from './debug.js';
 
@@ -67,6 +67,7 @@ export async function compressChat(ctx, settings) {
         const m = chat[i];
         if (!m || m.is_system) continue;
         visible.push(m);
+        if (isLeakedReply(m)) continue;
         const body = snippet(stripTags(stripReasoning(m.mes)), MESSAGE_LEN);
         if (body) span.push(`${m.name || '?'}: ${body}`);
     }

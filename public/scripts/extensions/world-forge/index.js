@@ -3,6 +3,7 @@ import { extension_settings, getContext } from '../../extensions.js';
 import { ConnectionManagerRequestService } from '../shared.js';
 import { getBase64Async, saveBase64AsFile, getFileExtension } from '../../utils.js';
 import { isDirectorCharacter } from '../../group-chats.js';
+import { isLeakedReply } from '../npc-memory/reasoning.js';
 import { parseLlmJson, describeUnreadableReply } from '../../llm-json.js';
 import { applyScanToRoster, buildCastIds, castPromptLines, forgetScanned, isReply, locationChanged, plausibleDayAdvance } from './scene-roster.js';
 import {
@@ -279,6 +280,7 @@ function buildRecentTranscript(from = 0) {
         if (!msg || typeof msg.mes !== 'string') continue;
         // Skip hidden/system filler but keep narrator content.
         if (msg.is_system && msg.extra?.type !== 'narrator') continue;
+        if (isLeakedReply(msg)) continue;
         const speaker = msg.is_user ? (msg.name || name1) : (msg.name || 'Character');
         const body = stripReasoning(msg.mes);
         if (!body) continue;
@@ -306,6 +308,7 @@ function buildTranscriptAround(centerIndex) {
         if (!msg || typeof msg.mes !== 'string') continue;
         // Skip hidden/system filler but keep narrator content.
         if (msg.is_system && msg.extra?.type !== 'narrator') continue;
+        if (isLeakedReply(msg)) continue;
         const speaker = msg.is_user ? (msg.name || name1) : (msg.name || 'Character');
         const body = stripReasoning(msg.mes);
         if (!body) continue;

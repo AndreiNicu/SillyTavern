@@ -5,6 +5,8 @@
  * unit-testable.
  */
 
+import { stripTags } from './turntag.js';
+
 /**
  * Remove tagged reasoning: whole blocks, a block that was cut off before its
  * closing tag, and one whose opening tag the provider swallowed.
@@ -35,9 +37,58 @@ const PLANNING_RES = [
 /**
  * True when a reply is the model planning its answer instead of the answer.
  * @param {string} text  Reply without turn tags.
+ * @param {string} [reasoning]  Reasoning the provider sent separately. The same
+ *   text in both places is a further sign, but no proof: a provider may also
+ *   copy a story that the model wrote in the wrong place.
  * @returns {boolean}
  */
-export function looksLikeReasoning(text) {
+export function looksLikeReasoning(text, reasoning = '') {
     const s = String(text ?? '');
-    return PROMPT_ECHO_RE.test(s) || PLANNING_RES.filter(re => re.test(s)).length >= 2;
+    if (PROMPT_ECHO_RE.test(s)) return true;
+    const signs = PLANNING_RES.filter(re => re.test(s)).length;
+    return signs >= 2 || (signs === 1 && squash(s) === squash(stripTags(String(reasoning ?? ''))));
+}
+
+const squash = text => text.replace(/\s+/g, ' ').trim();
+
+/**
+ * True when a chat message is a generated reply that is only leaked planning.
+ * Greetings and imported or hand-written messages never are: nothing generated them.
+ * Hidden replies count, as chat compression hides messages that are still read.
+ * @param {object} message  Chat message.
+ * @param {string} [mes]  Its text, when `message.mes` was changed for the prompt.
+ * @returns {boolean}
+ */
+export function isLeakedReply(message, mes = message?.mes) {
+    if (!message?.extra?.api || message.is_user || message.extra.tool_invocations) return false;
+    return looksLikeReasoning(stripTags(stripReasoning(mes)), message.extra.reasoning);
+}
+
+/**
+ * True when a generated reply has nothing to show: no text besides reasoning
+ * and turn tags, no media, and no tool call it made way for.
+ * @param {object} message  Chat message.
+ * @returns {boolean}
+ */
+export function isEmptyReply(message) {
+    if (!message?.extra?.api || message.is_user || message.is_system) return false;
+    const { media, swipe_tool_calls } = message.extra;
+    return !media?.length && !swipe_tool_calls?.length && !stripTags(stripReasoning(message.mes)).trim();
+}
+
+/**
+ * Take leaked planning out of the messages of a prompt, so the model does not
+ * read it as story. The chat itself keeps it.
+ * @param {object[]} messages  Prompt copies of chat messages. Mutated in place.
+ * @param {string} [type]  Generation type. A continued message has to stay.
+ * @returns {number} how many were removed.
+ */
+export function dropLeakedReplies(messages, type) {
+    let removed = 0;
+    for (let i = messages.length - (type === 'continue' ? 2 : 1); i >= 0; i--) {
+        if (!isLeakedReply(messages[i], messages[i].original_mes)) continue;
+        messages.splice(i, 1);
+        removed++;
+    }
+    return removed;
 }

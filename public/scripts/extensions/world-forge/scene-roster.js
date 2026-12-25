@@ -5,6 +5,8 @@
  * Pure (no SillyTavern imports) so it stays unit-testable.
  */
 
+import { findTempNpc } from './temp-npcs.js';
+
 /**
  * Absence grace: how many consecutive scans an NPC may go unlisted, without an
  * explicit departure, before being dropped. Guards against a quietly-present
@@ -38,6 +40,7 @@ const LOCATION_FILLER = new Set(['the', 'a', 'an', 'at', 'in', 'on', 'of', 'and'
  * @typedef {object} RosterContext
  * @property {CastRecord[]} npcs  Manifest cast; empty when the world ships none.
  * @property {Map<string, string>} ids  From `buildCastIds(npcs)`.
+ * @property {import('./temp-npcs.js').TempNpc[]} [temps]  This chat's temporary NPCs.
  * @property {string} userName  The active persona's name.
  * @property {string[]} userAliases  `personas.user` name and aliases.
  * @property {string[]|null} ownCards  Names of the character cards that play
@@ -103,19 +106,36 @@ function castRecordFor(name, ctx) {
 }
 
 /**
- * The manifest record behind a scanned name. A full name the transcript never
+ * The temporary NPC a name stands for, or null. "Marta" is enough for Marta
+ * Kowalski when she is the only one it fits.
+ */
+function tempNpcFor(name, ctx) {
+    if (!ctx.temps?.length || isUserName(name, ctx)) return null;
+    const key = nameKey(name);
+    const found = findTempNpc(name, ctx.temps, ctx.ids);
+    if (found || !key || ctx.ids.has(key)) return found;
+    const longer = ctx.temps.filter(t => nameKey(t.name).startsWith(`${key} `));
+    return longer.length === 1 ? longer[0] : null;
+}
+
+/**
+ * The name somebody known is stored under, or undefined.
+ *
+ * With a transcript, the name comes from a scan. A full name the transcript never
  * uses was made up by the side LLM, so it falls back to the first name
  * ("Christine Whitmore" for Christine Johnson). A full name the story does use
  * stays its own person.
  */
-function scannedCastRecord(name, ctx, transcript) {
-    const record = castRecordFor(name, ctx);
-    if (record || ctx.ids.has(nameKey(name))) return record;
+function knownName(name, ctx, transcript = null) {
+    const known = tempNpcFor(name, ctx)?.name ?? castRecordFor(name, ctx)?.displayName;
+    if (known || transcript === null || ctx.ids.has(nameKey(name))) return known;
     const parts = words(name);
     // "Anna's mother" is somebody else, whether or not the text says so.
-    if (parts.length < 2 || parts.some(w => /['’]s?$/.test(w))) return null;
-    const used = ` ${tokens(transcript).join(' ')} `.includes(` ${tokens(name).join(' ')} `);
-    return used ? null : castRecordFor(parts[0], ctx);
+    if (parts.length < 2 || parts.some(w => /['’]s?$/.test(w))) return undefined;
+    if (` ${tokens(transcript).join(' ')} `.includes(` ${tokens(name).join(' ')} `)) return undefined;
+    // Only a temporary NPC's exact name: "the" must not find "The Guard".
+    const temp = isUserName(parts[0], ctx) ? null : findTempNpc(parts[0], ctx.temps, ctx.ids);
+    return temp?.name ?? castRecordFor(parts[0], ctx)?.displayName;
 }
 
 /** One name is the other plus more words ("Anna" / "Anna Larsson"), possessives excluded. */
@@ -131,17 +151,21 @@ function samePerson(a, b, ctx) {
     const [userA, userB] = [isUserName(a, ctx), isUserName(b, ctx)];
     if (userA && userB) return true;
     const [castA, castB] = [castRecordFor(a, ctx), castRecordFor(b, ctx)];
-    if ((userA && castB) || (userB && castA)) return false;
+    const [tempA, tempB] = [tempNpcFor(a, ctx), tempNpcFor(b, ctx)];
+    if ((userA && (castB || tempB)) || (userB && (castA || tempA))) return false;
+    if (tempA && tempB) return tempA === tempB;
     if (castA && castB) return castA.id === castB.id;
-    // "Anna Smith" is not the cast's Anna, even when the manifest has no surname for her.
-    if (castA || castB) return false;
+    // "Anna Smith" is not the known Anna, even when nobody gave her a surname.
+    if (castA || castB || tempA || tempB) return false;
     return sameName(a, b);
 }
 
 /** The role of a scanned person: known facts first, the side LLM's guess last. */
 function roleFor(name, guess, ctx) {
-    // The second test covers a fuller name than the persona's ("Andrei Petrov").
-    if (isUserName(name, ctx) || samePerson(ctx.userName, name, ctx)) return 'user';
+    if (isUserName(name, ctx)) return 'user';
+    if (tempNpcFor(name, ctx)) return 'npc';
+    // Covers a fuller name than the persona's ("Andrei Petrov").
+    if (samePerson(ctx.userName, name, ctx)) return 'user';
     // A nickname the manifest doesn't list: believe the scan.
     if (guess === 'user' && !castRecordFor(name, ctx)) return 'user';
     // A card may be a variant of the person: "Anna Larsson (1998)".
@@ -315,7 +339,7 @@ export function forgetScanned(scene, indexes, deleted) {
 export function castPromptLines(ctx) {
     const lines = [];
     if (nameKey(ctx.userName)) lines.push(`The user is "${ctx.userName.trim()}" (role "user").`);
-    const names = [...new Set(ctx.npcs.map(r => r.displayName).filter(Boolean))];
+    const names = [...new Set([...ctx.npcs.map(r => r.displayName), ...(ctx.temps ?? []).map(t => t.name)].filter(Boolean))];
     if (names.length) {
         lines.push(
             `Known characters of this world: ${names.join(', ')}.`,
@@ -329,7 +353,7 @@ export function castPromptLines(ctx) {
 /**
  * Merge one scan into the scene's `present` list and drop whoever is gone.
  *
- * - Known names are stored as the manifest writes them, including rows already
+ * - Known names are stored as the manifest or the temporary NPC's profile writes them, including rows already
  *   there under a shorter name.
  * - "left" drops a person at once; the player is never removed.
  * - An unlisted NPC is dropped after SCENE_ABSENCE_GRACE scans. When the scene
@@ -354,7 +378,7 @@ export function applyScanToRoster(scene, parsed, ctx, { transcript = '', moved =
         if (!person) continue;
         const known = isUserName(person.name, ctx)
             ? (GENERIC_USER_NAMES.includes(nameKey(person.name)) && ctx.userName)
-            : castRecordFor(person.name, ctx)?.displayName;
+            : knownName(person.name, ctx);
         if (known && person.name !== known) {
             renamed.push([person.name, known]);
             person.name = known;
@@ -373,7 +397,7 @@ export function applyScanToRoster(scene, parsed, ctx, { transcript = '', moved =
         if (isUserName(scanned, ctx)) {
             if (GENERIC_USER_NAMES.includes(nameKey(scanned))) name = ctx.userName || scanned;
         } else {
-            name = scannedCastRecord(scanned, ctx, transcript)?.displayName ?? scanned;
+            name = knownName(scanned, ctx, transcript) ?? scanned;
         }
 
         let person = rows.find(p => samePerson(p.name, name, ctx));
@@ -394,7 +418,7 @@ export function applyScanToRoster(scene, parsed, ctx, { transcript = '', moved =
     const left = (Array.isArray(parsed.left) ? parsed.left : [])
         .map(n => String(n ?? '').trim())
         .filter(Boolean)
-        .map(n => (isUserName(n, ctx) ? n : scannedCastRecord(n, ctx, transcript)?.displayName ?? n));
+        .map(n => (isUserName(n, ctx) ? n : knownName(n, ctx, transcript) ?? n));
 
     const kept = rows.filter(person => {
         // Unlisted rows may carry a wrong role from an earlier scan, and a wrong

@@ -1,12 +1,12 @@
 import { eventSource, event_types, this_chid, characters, substituteParams, chat, name1, getCurrentChatId, chat_metadata, saveMetadata, getRequestHeaders, animation_duration, extension_prompt_types, extension_prompt_roles } from '../../../script.js';
 import { extension_settings, getContext } from '../../extensions.js';
 import { ConnectionManagerRequestService } from '../shared.js';
-import { getBase64Async, saveBase64AsFile, getFileExtension } from '../../utils.js';
+import { getBase64Async, saveBase64AsFile, getFileExtension, isTrueBoolean } from '../../utils.js';
 import { isDirectorCharacter } from '../../group-chats.js';
 import { isLeakedReply } from '../npc-memory/reasoning.js';
 import { parseLlmJson, describeUnreadableReply } from '../../llm-json.js';
 import { applyScanToRoster, buildCastIds, castPromptLines, forgetScanned, isReply, locationChanged, plausibleDayAdvance } from './scene-roster.js';
-import { MAX_TEMP_NPCS, TEMP_NPC_LIMITS, findTempNpc, normalizeTempNpcs, parseTempNpcImport, saveTempNpc, tempNpcLines } from './temp-npcs.js';
+import { MAX_TEMP_NPCS, TEMP_NPC_LIMITS, findTempNpc, normalizeTempNpcs, parseTempNpcImport, saveTempNpc, savedTempNpc, tempNpcLines } from './temp-npcs.js';
 import {
     loadWorldInfo,
     saveWorldInfo,
@@ -3726,12 +3726,12 @@ function renderPresent() {
         // id, and so which cycle or temporary NPC, the name resolves to: re-render
         // only then, so a blur from the name field doesn't swallow a click elsewhere.
         let shownCycle = null;
-        const temp = person.role !== 'user' ? findTempNpc(person.name, scene.tempNpcs, worldCastIds) : null;
+        const temp = tempNpcOf(person, scene);
         const $name = $('<input class="text_pole" type="text">').val(person.name)
             .on('input', function () { person.name = $(this).val(); saveSceneData(); })
             .on('change', () => {
                 const now = person.role !== 'user' ? findCycleForPerson(scene, person.name) : null;
-                const nowTemp = person.role !== 'user' ? findTempNpc(person.name, scene.tempNpcs, worldCastIds) : null;
+                const nowTemp = tempNpcOf(person, scene);
                 if (now !== shownCycle || nowTemp !== temp) renderPresent();
                 updateSceneExtensionPrompt();
             });
@@ -3864,9 +3864,14 @@ const TEMP_NPC_INPUTS = { name: '#wf_temp_name', roleHint: '#wf_temp_role', pers
 /** Id of the temporary NPC the form edits, '' while it adds a new one. */
 let editedTempNpc = '';
 
+/** The temporary NPC a person in the scene is, or null. The player never is one, whatever their persona is called. */
+function tempNpcOf(person, scene) {
+    return person && person.role !== 'user' ? findTempNpc(person.name, scene.tempNpcs, worldCastIds) : null;
+}
+
 /** Put somebody in the scene, unless they are there already. */
 function addToScene(scene, npc) {
-    if (scene.present.some(p => p && findTempNpc(p.name, scene.tempNpcs, worldCastIds) === npc)) return;
+    if (scene.present.some(p => tempNpcOf(p, scene) === npc)) return;
     scene.present.push({ name: npc.name, role: 'npc' });
 }
 
@@ -3893,7 +3898,7 @@ async function storeTempNpcs(items, { id = '', enter = false } = {}) {
     const { npcs, userName, userAliases, ownCards } = getRosterContext();
     const soloCard = ownCards ? [] : [String(getActiveCharacter()?.name || '')];
     const taken = { npcs, userNames: [userName, ...userAliases], cardNames: ownCards ?? soloCard };
-    const inScene = scene.present.filter(p => id && p && findTempNpc(p.name, scene.tempNpcs, worldCastIds)?.id === id);
+    const inScene = scene.present.filter(p => id && tempNpcOf(p, scene)?.id === id);
     const saved = [];
     const problems = [];
     for (const item of items) {
@@ -3947,7 +3952,7 @@ async function onTempNpcRemove(npc) {
     const answer = await Popup.show.confirm('Remove temporary NPC', 'Delete this profile from the chat? What NPC Memory remembers about them is kept.');
     if (answer !== POPUP_RESULT.AFFIRMATIVE || getCurrentChatId() !== chatId) return;
     const scene = getSceneData();
-    const isThem = p => p && findTempNpc(p.name, scene.tempNpcs, worldCastIds) === npc;
+    const isThem = p => tempNpcOf(p, scene) === npc;
     scene.present = scene.present.filter(p => !isThem(p));
     scene.tempNpcs = scene.tempNpcs.filter(t => t !== npc);
     if (editedTempNpc === npc.id) fillTempNpcForm();
@@ -3961,7 +3966,7 @@ function renderTempNpcs() {
     const scene = getSceneData();
     $('#wf_temp_count').text(scene.tempNpcs.length ? `${scene.tempNpcs.length}/${MAX_TEMP_NPCS}` : '');
     $list.empty();
-    const here = new Set(scene.present.map(p => p && findTempNpc(p.name, scene.tempNpcs, worldCastIds)));
+    const here = new Set(scene.present.map(p => tempNpcOf(p, scene)));
     for (const npc of scene.tempNpcs) {
         const about = [npc.roleHint, npc.personality, npc.ideas].filter(Boolean).join(' · ');
         const inScene = here.has(npc);
@@ -3986,8 +3991,9 @@ function renderTempNpcs() {
 async function onTempNpcCommand(args) {
     const given = { name: args.name, roleHint: args.role, personality: args.personality, ideas: args.ideas, aliases: args.aliases };
     const fields = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined));
-    const existing = getCurrentChatId() ? getSceneData().tempNpcs.find(t => npcKey(t.name) === npcKey(fields.name)) : null;
-    const { saved, problems } = await storeTempNpcs([{ ...existing, ...fields }], { id: existing?.id, enter: args.scene === undefined ? !existing : String(args.scene) !== 'false' });
+    const existing = getCurrentChatId() ? savedTempNpc(fields.name, getSceneData().tempNpcs) : null;
+    const enter = args.scene === undefined ? !existing : isTrueBoolean(String(args.scene));
+    const { saved, problems } = await storeTempNpcs([{ ...existing, ...fields }], { id: existing?.id, enter });
     if (problems.length) toastr?.warning(problems.join(' '), 'Temporary NPC');
     return saved[0]?.name ?? '';
 }

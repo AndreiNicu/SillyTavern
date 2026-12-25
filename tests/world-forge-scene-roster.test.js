@@ -331,6 +331,16 @@ describe('temporary NPCs', () => {
         const player = context({ temps, userName: 'Marta' });
         expect(scan(['Marta:user'], ['Marta', 'Marta Kowalski'], { ctx: player }).present).toEqual(['Marta:user', 'Marta Kowalski:npc']);
     });
+    test('known by one name do not absorb somebody with a surname, unless the scan made it up', () => {
+        const single = context({ temps: [{ ...temps[0], name: 'Marta' }, { ...temps[0], id: 'the_guard', name: 'The Guard', aliases: [] }] });
+        const told = { ctx: single, transcript: 'Marta Nowak waves at Marta.' };
+        expect(scan(['Marta'], ['Marta Nowak'], told).present).toEqual(['Marta:npc', 'Marta Nowak:npc']);
+        expect(scan(['Marta'], [], { ...told, left: ['Marta Nowak'] }).present).toEqual(['Marta:npc']);
+        const madeUp = { ctx: single, transcript: 'Marta waves.' };
+        expect(scan(['Marta'], ['Marta Nowak'], madeUp).present).toEqual(['Marta:npc']);
+        expect(scan(['Marta'], [], { ...madeUp, left: ['Marta Nowak'] }).present).toEqual([]);
+        expect(scan([], ['The Stranger'], madeUp).present).toEqual(['The Stranger:npc']);
+    });
     test('leave when the scene moves on without them', () => {
         expect(scan(['Marta Kowalski', 'Anna Johansson'], [], { ctx, moved: true }).present).toEqual(['Anna Johansson:npc']);
     });

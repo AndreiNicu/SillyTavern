@@ -118,27 +118,24 @@ function tempNpcFor(name, ctx) {
     return longer.length === 1 ? longer[0] : null;
 }
 
-/** The name somebody known is stored under, or undefined. */
-function knownName(name, ctx, transcript = null) {
-    const temp = tempNpcFor(name, ctx);
-    if (temp) return temp.name;
-    return (transcript === null ? castRecordFor(name, ctx) : scannedCastRecord(name, ctx, transcript))?.displayName;
-}
-
 /**
- * The manifest record behind a scanned name. A full name the transcript never
+ * The name somebody known is stored under, or undefined.
+ *
+ * With a transcript, the name comes from a scan. A full name the transcript never
  * uses was made up by the side LLM, so it falls back to the first name
  * ("Christine Whitmore" for Christine Johnson). A full name the story does use
  * stays its own person.
  */
-function scannedCastRecord(name, ctx, transcript) {
-    const record = castRecordFor(name, ctx);
-    if (record || ctx.ids.has(nameKey(name))) return record;
+function knownName(name, ctx, transcript = null) {
+    const known = tempNpcFor(name, ctx)?.name ?? castRecordFor(name, ctx)?.displayName;
+    if (known || transcript === null || ctx.ids.has(nameKey(name))) return known;
     const parts = words(name);
     // "Anna's mother" is somebody else, whether or not the text says so.
-    if (parts.length < 2 || parts.some(w => /['’]s?$/.test(w))) return null;
-    const used = ` ${tokens(transcript).join(' ')} `.includes(` ${tokens(name).join(' ')} `);
-    return used ? null : castRecordFor(parts[0], ctx);
+    if (parts.length < 2 || parts.some(w => /['’]s?$/.test(w))) return undefined;
+    if (` ${tokens(transcript).join(' ')} `.includes(` ${tokens(name).join(' ')} `)) return undefined;
+    // Only a temporary NPC's exact name: "the" must not find "The Guard".
+    const temp = isUserName(parts[0], ctx) ? null : findTempNpc(parts[0], ctx.temps, ctx.ids);
+    return temp?.name ?? castRecordFor(parts[0], ctx)?.displayName;
 }
 
 /** One name is the other plus more words ("Anna" / "Anna Larsson"), possessives excluded. */
@@ -158,8 +155,8 @@ function samePerson(a, b, ctx) {
     if ((userA && (castB || tempB)) || (userB && (castA || tempA))) return false;
     if (tempA && tempB) return tempA === tempB;
     if (castA && castB) return castA.id === castB.id;
-    // "Anna Smith" is not the cast's Anna, even when the manifest has no surname for her.
-    if (castA || castB) return false;
+    // "Anna Smith" is not the known Anna, even when nobody gave her a surname.
+    if (castA || castB || tempA || tempB) return false;
     return sameName(a, b);
 }
 

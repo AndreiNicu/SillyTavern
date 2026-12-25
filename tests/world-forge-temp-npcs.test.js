@@ -1,5 +1,5 @@
 import { describe, test, expect } from '@jest/globals';
-import { MAX_TEMP_NPCS, TEMP_NPC_LIMITS, findTempNpc, normalizeTempNpcs, parseTempNpcImport, saveTempNpc, tempNpcLines } from '../public/scripts/extensions/world-forge/temp-npcs.js';
+import { MAX_TEMP_NPCS, TEMP_NPC_LIMITS, findTempNpc, normalizeTempNpcs, parseTempNpcImport, saveTempNpc, savedTempNpc, tempNpcLines } from '../public/scripts/extensions/world-forge/temp-npcs.js';
 import { buildCastIds } from '../public/scripts/extensions/world-forge/scene-roster.js';
 import { mergeTempNpcs } from '../public/scripts/extensions/npc-memory/temp-npcs.js';
 
@@ -51,6 +51,24 @@ describe('saveTempNpc', () => {
         expect(a).toMatch(/^temp_\w+$/);
         expect(b).not.toBe(a);
         expect(again).toBe(a);
+    });
+    test('newcomers never share an id with somebody renamed, so both stay saved', () => {
+        for (const name of ['Марта', 'Marta']) {
+            const list = [];
+            for (const newName of ['Ольга', 'Olga', 'Vera']) {
+                const { npc } = saveTempNpc(list, { name }, taken);
+                saveTempNpc(list, { name: newName }, taken, npc.id);
+            }
+            saveTempNpc(list, { name }, taken);
+            normalizeTempNpcs(list);
+            expect(list.map(t => t.name)).toEqual(['Ольга', 'Olga', 'Vera', name]);
+            expect(new Set(list.map(t => t.id)).size).toBe(4);
+        }
+    });
+    test('savedTempNpc finds a name however it was spaced', () => {
+        const { list } = save({ ...marta, aliases: ['Inspector'] });
+        expect(savedTempNpc(' marta   KOWALSKI', list)).toBe(list[0]);
+        for (const name of ['Inspector', '', undefined]) expect(savedTempNpc(name, list)).toBeUndefined();
     });
     test('long text is shortened, and the list has a limit', () => {
         const { list, last } = save({ name: 'Pete', personality: 'x'.repeat(500) });

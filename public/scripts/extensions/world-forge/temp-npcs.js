@@ -66,16 +66,19 @@ function cleanFields(raw) {
 
 /**
  * A new id: the name's slug, as for the world's cast. A name without one (not in
- * Latin letters), or whose slug is in use, gets a hash. It depends on the name
- * only, so removing somebody and adding them again finds their memories, and
- * nobody else inherits them.
+ * Latin letters), or whose slug is in use, gets a hash of the name, so removing
+ * somebody and adding them again finds their memories. A number follows when
+ * somebody since renamed still has that id.
  */
 function newId(name, list) {
     const slug = slugify(name);
     if (slug && !list.some(t => t.id === slug)) return slug;
     let hash = 0;
     for (const c of nameKey(name)) hash = (Math.imul(hash, 31) + (c.codePointAt(0) ?? 0)) >>> 0;
-    return `temp_${hash.toString(36)}`;
+    const base = `temp_${hash.toString(36)}`;
+    let id = base;
+    for (let n = 2; list.some(t => t.id === id); n++) id = `${base}_${n}`;
+    return id;
 }
 
 /**
@@ -108,6 +111,17 @@ export function findTempNpc(name, list = [], castIds = new Map()) {
     if (named) return named;
     const matches = list.filter(t => t.aliases.some(a => nameKey(a) === key));
     return matches.length === 1 ? matches[0] : null;
+}
+
+/**
+ * The temporary NPC saved under exactly this name, as typed or imported.
+ * @param {any} name
+ * @param {TempNpc[]} list
+ * @returns {TempNpc|undefined}
+ */
+export function savedTempNpc(name, list) {
+    const key = nameKey(cleanText(name, TEMP_NPC_LIMITS.name));
+    return list.find(t => nameKey(t.name) === key);
 }
 
 /** Why a name cannot be used, or ''. */

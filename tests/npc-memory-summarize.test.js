@@ -122,6 +122,14 @@ describe('long-term limits', () => {
         await run();
         expect(prompts.at(-1)).toContain('at most 10 lines');
     });
+    test('a list far longer than asked for is retried, not stored', async () => {
+        const list = n => Array.from({ length: n }, (_, i) => `The kitchen had appliance ${i}.`).join('\n');
+        const rec = capture();
+        await run({ extract: list(10) });
+        expect([rec.longTerm.length, rec.events[0].summarized]).toEqual([0, false]);
+        await run({ extract: list(9) });
+        expect([rec.longTerm.length, rec.events[0].summarized]).toEqual([9, true]);
+    });
     test('a filling list has its older part merged and its newest kept', async () => {
         const rec = capture();
         fill(26);

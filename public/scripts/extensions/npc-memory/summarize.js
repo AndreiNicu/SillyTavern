@@ -24,6 +24,8 @@ const MAX_ATTEMPTS = 3;
 const MERGE_LONGTERM_ABOVE = 26;
 /** Newest long-term memories a merge leaves untouched. */
 const KEEP_RECENT_LONGTERM = 10;
+/** How far past the asked number of lines a list of memories may go. */
+const MAX_LIST_FACTOR = 3;
 let inFlight = false;
 
 /**
@@ -215,7 +217,7 @@ async function callSummary(ctx, name, prev, evs, label, settings, who) {
 /**
  * Extract new, durable long-term facts/moments from the events. Returns an array
  * of one-line memory strings (empty when the model found none), or null when the
- * request failed or the reply was nothing but runaway lines.
+ * request failed, or the reply was nothing but runaway lines or an endless list.
  */
 async function extractLongTerm(ctx, name, existing, evs, who, settings) {
     const lines = evs.map(e => `- ${e.text}`).join('\n');
@@ -240,6 +242,11 @@ async function extractLongTerm(ctx, name, existing, evs, who, settings) {
     const out = await requestLLM(ctx, settings, `${instruction}\n\n${known}Events (oldest first):\n${lines}`, summaryTokens(settings), name);
     if (out === null) return null;
     const facts = parseFacts(out);
+    // A model that lists several times what it was asked for is making things up.
+    if (facts.length > limit * MAX_LIST_FACTOR) {
+        dlog('long-term: list too long, dropped', { name, lines: facts.length, limit });
+        return null;
+    }
     return facts.length || !parseLines(out).length ? facts : null;
 }
 

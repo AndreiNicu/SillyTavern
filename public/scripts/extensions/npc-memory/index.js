@@ -24,7 +24,7 @@ import { buildInjectionText, applyInjection, clearInjection } from './injector.j
 import { captureFromMessage, commitCaptured, forgetCapture } from './capture.js';
 import { runBatchSummary } from './summarize.js';
 import { compressChat, uncompressChat, applyRecapFromMarker } from './compress.js';
-import { DEFAULT_RECAP_TOKENS } from './recap.js';
+import { DEFAULT_RECAP_TOKENS, MIN_RECAP_TOKENS } from './recap.js';
 import { openMemoryManager } from './manage.js';
 import { setVerbose, dlog, setIndex, setLastTurn, setLastCapture, renderStatus, renderReport, renderReportText } from './debug.js';
 
@@ -71,6 +71,9 @@ const defaultSettings = {
 /** In-memory index for the active chat (rebuilt on chat change). */
 let index = null;
 
+/** What `summaryTokens` was by default before. */
+const OLD_SUMMARY_TOKENS = [120, 200, 512];
+
 function settings() {
     return extension_settings[MODULE_NAME];
 }
@@ -78,6 +81,11 @@ function settings() {
 function loadSettings() {
     extension_settings[MODULE_NAME] = extension_settings[MODULE_NAME] || {};
     const s = extension_settings[MODULE_NAME];
+    // Once: a summary budget still at an older default is too small for the current prompts.
+    if (!s.settingsVersion) {
+        if (OLD_SUMMARY_TOKENS.includes(s.summaryTokens)) s.summaryTokens = defaultSettings.summaryTokens;
+        s.settingsVersion = 1;
+    }
     for (const [k, v] of Object.entries(defaultSettings)) {
         if (s[k] === undefined) s[k] = v;
     }
@@ -375,7 +383,7 @@ async function addSettingsPanel() {
         saveSettingsDebounced();
     });
     $('#npcmem_recap_tokens').val(s.recapTokens).on('input', function () {
-        s.recapTokens = Math.max(256, Number($(this).val()) || DEFAULT_RECAP_TOKENS);
+        s.recapTokens = Math.max(MIN_RECAP_TOKENS, Number($(this).val()) || DEFAULT_RECAP_TOKENS);
         saveSettingsDebounced();
     });
     $('#npcmem_refresh').on('click', () => refreshIndex());

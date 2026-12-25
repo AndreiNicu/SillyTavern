@@ -12,6 +12,19 @@
  */
 export const SCENE_ABSENCE_GRACE = 3;
 
+/**
+ * Whether a message is a character's reply. Hidden ones count: hiding sets
+ * `is_system`, and chat compression would otherwise turn the auto-scan's count back.
+ * @param {any} message
+ * @returns {boolean}
+ */
+export function isReply(message) {
+    if (!message || message.is_user) return false;
+    if (!message.is_system) return true;
+    const { type, tool_invocations } = message.extra ?? {};
+    return !tool_invocations && (!type || type === 'narrator');
+}
+
 /** Names the side LLM may give the player instead of their real one. */
 const GENERIC_USER_NAMES = ['user', '{{user}}', 'you'];
 

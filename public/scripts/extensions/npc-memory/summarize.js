@@ -13,8 +13,8 @@
  * temperature) when configured, else the main generation API.
  */
 
-import { allRecords, addLongTerm, isErrorNotice } from './store.js';
-import { isEmptyReply, isLooping, isRunaway, parseFacts, parseLines, uniqueLines } from './facts.js';
+import { allRecords, addLongTerm, isErrorNotice, snippet } from './store.js';
+import { cutToSentence, isEmptyReply, isLooping, isRunaway, parseFacts, parseLines, uniqueLines } from './facts.js';
 import { dlog } from './debug.js';
 
 const LOG = '[npc-memory]';
@@ -88,7 +88,7 @@ async function summarizeRecord(rec, ctx, settings, personaName, isCurrent) {
         if (summary && !isLooping(summary)) {
             const last = evs[evs.length - 1];
             rec.slots[slotKey] = {
-                ts: last.ts, summary, scene: last.scene, location: last.location,
+                ts: last.ts, summary: cutToSentence(summary), scene: last.scene, location: last.location,
                 source: 'summary', kind: 'llm',
             };
             for (const e of evs) e.recapped = true;
@@ -123,6 +123,7 @@ async function summarizeRecord(rec, ctx, settings, personaName, isCurrent) {
             gaveUp++;
         }
         e.summarized = true;
+        e.text = snippet(e.text); // the full text was only needed for the summary
         delete e.recapped;
         delete e.extracted;
         delete e.attempts;
@@ -188,6 +189,14 @@ function scrubNoise(rec) {
 }
 
 /**
+ * An event holds a whole reply, which may move between scenes and is stored for
+ * every NPC acting anywhere in it.
+ */
+const onlyWitnessed = name =>
+    `An event may cover several scenes. Use only what ${name} did, saw, heard or was told; leave out scenes ` +
+    `${name} was not part of. `;
+
+/**
  * Generate one rolling slot recap (working memory).
  */
 async function callSummary(ctx, name, prev, evs, label, settings, who) {
@@ -196,6 +205,7 @@ async function callSummary(ctx, name, prev, evs, label, settings, who) {
         `You maintain ${name}'s memory log for a roleplay. From the events below, capture only the ` +
         `KEY details of what happened ${label}: concrete actions, decisions made, new facts learned, ` +
         `and any shift in their relationship with ${who}. Omit atmosphere and filler. ` +
+        onlyWitnessed(name) +
         `${prev ? 'Integrate this with the existing memory below. ' : ''}` +
         'Write 2-3 sentences, past tense, third person, no preamble and no quotes.';
     const body = [prev ? `Existing memory: ${prev}` : '', 'Events (oldest first):', lines].filter(Boolean).join('\n');
@@ -223,6 +233,7 @@ async function extractLongTerm(ctx, name, existing, evs, who, settings) {
         `noticing), and anything ${name} could later use as leverage or hold over ${who}. ` +
         'Ignore only true filler — ambient scenery, idle small talk, and routine actions with no ' +
         'lasting consequence. When in doubt about an interpersonal beat, keep it. ' +
+        onlyWitnessed(name) +
         `Write at most ${limit} lines: put related beats together in one line, and if there is more, keep what matters longest. ` +
         'Output each as its own short, self-contained line in past tense (no bullets, no preamble). ' +
         'If there is nothing genuinely significant and new, reply with exactly: NONE';
@@ -233,7 +244,7 @@ async function extractLongTerm(ctx, name, existing, evs, who, settings) {
 }
 
 function summaryTokens(settings) {
-    return Number(settings.summaryTokens) > 0 ? Number(settings.summaryTokens) : 512;
+    return Number(settings.summaryTokens) > 0 ? Number(settings.summaryTokens) : 1024;
 }
 
 /**

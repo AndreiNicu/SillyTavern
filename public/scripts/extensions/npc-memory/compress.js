@@ -11,14 +11,19 @@ import { setExtensionPrompt, extension_prompt_types, extension_prompt_roles } fr
 import { requestLLM } from './summarize.js';
 import { getCompress, setCompress, clearCompress } from './store.js';
 import { snippet } from './store.js';
+import { DEFAULT_RECAP_TOKENS, extendRecap, joinParts } from './recap.js';
+import { stripReasoning } from './reasoning.js';
+import { stripTags } from './turntag.js';
 import { dlog } from './debug.js';
 
 const RECAP_KEY = 'npcmem_recap';
+/** Longest stretch of one message the recap is made from; a reply rarely gets there. */
+const MESSAGE_LEN = 8000;
 
 /** Re-assert (or clear) the recap injection from the stored marker. */
-export function applyRecapFromMarker(settings) {
+export function applyRecapFromMarker() {
     const marker = getCompress();
-    if (marker?.summary && settings.compressEnabled !== false) {
+    if (marker?.summary) {
         applyRecap(marker.summary);
     } else {
         clearRecap();
@@ -28,7 +33,8 @@ export function applyRecapFromMarker(settings) {
 /** Inject the recap block at the top of the prompt (scenario-like). */
 export function applyRecap(summary) {
     if (!summary) { clearRecap(); return; }
-    const text = `[Story so far]\n${summary}\n\nThe scene continues from here.`;
+    const text = '[Story so far. This is the narrator\'s knowledge: a character knows only what they witnessed or were told.]\n' +
+        `${summary}\n\nThe scene continues from here.`;
     setExtensionPrompt(RECAP_KEY, text, extension_prompt_types.IN_PROMPT, 0, false, extension_prompt_roles.SYSTEM);
 }
 
@@ -39,7 +45,7 @@ export function clearRecap() {
 
 /**
  * Compress the chat up to (length - 1 - keepLast): summarize the still-visible
- * messages into/onto the recap, hide them, and store the marker.
+ * messages into a new part of the recap, hide them, and store the marker.
  * @param {object} ctx       getContext() result.
  * @param {object} settings
  * @returns {Promise<{ok: boolean, reason?: string, hidden?: number, kept?: number}>}
@@ -57,21 +63,28 @@ export async function compressChat(ctx, settings) {
     for (let i = 0; i <= cut; i++) {
         const m = chat[i];
         if (!m || m.is_system) continue;
-        const body = snippet(String(m.mes ?? ''), 1000);
+        const body = snippet(stripTags(stripReasoning(m.mes)), MESSAGE_LEN);
         if (body) span.push(`${m.name || '?'}: ${body}`);
     }
     if (span.length === 0) return { ok: false, reason: 'nothing new to compress' };
 
-    const prev = getCompress()?.summary || '';
-    const summary = await buildRecap(ctx, settings, prev, span);
-    if (!summary) return { ok: false, reason: 'summary generation failed' };
+    const marker = getCompress();
+    // A recap from before it had parts is one part.
+    const before = marker?.parts ?? (marker?.summary ? [marker.summary] : []);
+    const last = chat[cut];
+    const ask = (prompt, maxTokens) => requestLLM(ctx, settings, prompt, maxTokens, 'chat-recap');
+    const parts = await extendRecap(ask, before, span, Number(settings.recapTokens) || DEFAULT_RECAP_TOKENS);
+    if (!parts) return { ok: false, reason: 'summary generation failed' };
+    // Otherwise the recap would land in, and hide messages of, a chat it is not about.
+    if (chat[cut] !== last) return { ok: false, reason: 'the chat changed meanwhile' };
+    const summary = joinParts(parts);
 
     const { hideChatMessageRange } = await import('../../chats.js');
     await hideChatMessageRange(0, cut, false); // hide => is_system, excluded from prompt
 
-    setCompress({ cutMesId: cut, summary, ts: Date.now() });
+    setCompress({ cutMesId: cut, summary, parts, ts: Date.now() });
     applyRecap(summary);
-    dlog('compress', { cut, hidden: cut + 1, kept: keep });
+    dlog('compress', { cut, hidden: cut + 1, kept: keep, parts: parts.length });
     return { ok: true, hidden: cut + 1, kept: keep };
 }
 
@@ -90,20 +103,4 @@ export async function uncompressChat(ctx) {
     clearRecap();
     dlog('uncompress', { cut: marker.cutMesId });
     return { ok: true };
-}
-
-async function buildRecap(ctx, settings, prev, span) {
-    const maxTokens = Number(settings.compressTokens) > 0 ? Number(settings.compressTokens) : 400;
-    const instruction =
-        'Write a "story so far" recap of the roleplay below so the narrative can continue seamlessly. ' +
-        'Cover who the characters are, the setting, the key events and decisions in order, important ' +
-        'revelations, and any unresolved threads, ending on the current situation. ' +
-        `${prev ? 'Integrate the new messages into the existing recap below. ' : ''}` +
-        'Past tense, third person, 1-2 tight paragraphs. No preamble.';
-    const body = [
-        prev ? `Existing recap:\n${prev}` : '',
-        'Messages (oldest first):',
-        span.join('\n'),
-    ].filter(Boolean).join('\n\n');
-    return requestLLM(ctx, settings, `${instruction}\n\n${body}`, maxTokens, 'chat-recap');
 }

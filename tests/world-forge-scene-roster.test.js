@@ -1,5 +1,5 @@
 import { describe, test, expect } from '@jest/globals';
-import { SCENE_ABSENCE_GRACE, applyScanToRoster, buildCastIds, castPromptLines, forgetScanned, locationChanged, plausibleDayAdvance } from '../public/scripts/extensions/world-forge/scene-roster.js';
+import { SCENE_ABSENCE_GRACE, applyScanToRoster, buildCastIds, castPromptLines, forgetScanned, isReply, locationChanged, plausibleDayAdvance } from '../public/scripts/extensions/world-forge/scene-roster.js';
 
 const npcs = [
     ['anna_johansson', 'Anna Johansson', 'Anna', 'mom', 'Johansson'],
@@ -261,4 +261,13 @@ test('plausibleDayAdvance takes a clock that went back as a night', () => {
     ]) expect([before, after, days(before, after)]).toEqual([before, after, 0]);
     expect(days('night', 'morning', 0)).toBe(0);
     expect(days('night', 'morning', 5)).toBe(1);
+});
+
+test('isReply keeps counting replies that chat compression hid', () => {
+    const chat = [{ is_user: true }, {}, { is_user: true }, { extra: {} }, { extra: { type: 'narrator' } }];
+    expect(chat.filter(isReply)).toHaveLength(3);
+    for (const m of chat) m.is_system = true;
+    expect(chat.filter(isReply)).toHaveLength(3);
+    for (const extra of [{ type: 'comment' }, { type: 'help' }, { tool_invocations: [] }]) expect(isReply({ is_system: true, extra })).toBe(false);
+    expect(isReply(undefined)).toBe(false);
 });

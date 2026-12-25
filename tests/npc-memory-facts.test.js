@@ -1,5 +1,5 @@
 import { describe, test, expect } from '@jest/globals';
-import { isEmptyReply, parseFacts } from '../public/scripts/extensions/npc-memory/facts.js';
+import { cutToSentence, isEmptyReply, parseFacts } from '../public/scripts/extensions/npc-memory/facts.js';
 
 const EMPTY = [
     '', '  \n ', 'NONE', 'none.', '(none)', '"NONE"', '{}', '[]', '{ }', '[\n]', 'null', 'undefined', 'N/A', 'n/a.', 'nothing',
@@ -54,4 +54,20 @@ describe('parseFacts', () => {
         expect(parseFacts('Anna said no. No. No. No.')).toHaveLength(1);
         expect(parseFacts('Anna told Tom about the house, Rachel about the house and Zoe about the house.')).toHaveLength(1);
     });
+});
+
+test('a last line cut off mid-sentence is dropped, unless no line ends in a full stop', () => {
+    expect(parseFacts('Anna promised to wait.\nShe hid the key under the')).toEqual(['Anna promised to wait.']);
+    expect(parseFacts('Anna promised to wait\nShe hid the key')).toEqual(['Anna promised to wait', 'She hid the key']);
+    expect(parseFacts('Anna promised to wait')).toEqual(['Anna promised to wait']);
+});
+
+test('cutToSentence drops only an unfinished ending', () => {
+    for (const [text, expected] of [
+        ['He left. She stayed.', 'He left. She stayed.'],
+        ['He left. She stayed at the', 'He left.'],
+        ['He said "Go." Then she', 'He said "Go."'],
+        ['It cost 3.50 and', 'It cost 3.50 and'],
+        ['', ''],
+    ]) expect(cutToSentence(text)).toBe(expected);
 });

@@ -78,6 +78,10 @@
             <label for="npcmem_keeplast">Compression: keep last N messages visible (≈4 exchanges = 8)</label>
             <input id="npcmem_keeplast" type="number" class="text_pole widthUnset" min="0" max="100" step="1">
 
+            <label for="npcmem_recap_tokens">Compression: recap size (tokens)</label>
+            <input id="npcmem_recap_tokens" type="number" class="text_pole widthUnset" min="256" max="8192" step="128">
+            <small class="opacity50p">The recap grows with each compression; past this size its older parts are condensed.</small>
+
             <div class="flex-container alignItemsCenter marginTop5">
                 <div id="npcmem_refresh" class="menu_button">Reload manifest</div>
                 <div id="npcmem_inspect" class="menu_button">Inspect…</div>

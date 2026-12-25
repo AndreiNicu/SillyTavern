@@ -24,6 +24,7 @@ import { buildInjectionText, applyInjection, clearInjection } from './injector.j
 import { captureFromMessage, commitCaptured, forgetCapture } from './capture.js';
 import { runBatchSummary } from './summarize.js';
 import { compressChat, uncompressChat, applyRecapFromMarker } from './compress.js';
+import { DEFAULT_RECAP_TOKENS } from './recap.js';
 import { openMemoryManager } from './manage.js';
 import { setVerbose, dlog, setIndex, setLastTurn, setLastCapture, renderStatus, renderReport, renderReportText } from './debug.js';
 
@@ -49,7 +50,7 @@ const defaultSettings = {
     // Batched summarization (contract §9).
     summarize: true,
     summarizeEvery: 4,
-    summaryTokens: 512,
+    summaryTokens: 1024,
     summaryProfile: '', // connection profile id; '' = use main generation API
     // Long-term memory tier (durable key moments).
     longTermMemory: true,
@@ -60,9 +61,8 @@ const defaultSettings = {
     // as present (falls back to activation when no scene roster is available).
     sceneGating: true,
     // Chat compression / checkpoint.
-    compressEnabled: true,
     compressKeepLast: 8, // keep the last ~4 exchanges (8 messages) visible
-    compressTokens: 400,
+    recapTokens: DEFAULT_RECAP_TOKENS, // size the whole recap is kept to
 
     // Debug.
     debugLog: false,
@@ -269,21 +269,23 @@ async function onCharacterMessage(messageId) {
 
 /**
  * Build the relevance query from the most recent conversation turns (the
- * strongest signal for what the current moment is about).
+ * strongest signal for what the current moment is about). Messages hidden by chat
+ * compression count: right after it, few others are left.
  * @param {object} ctx  getContext() result.
  * @returns {string}
  */
 function recentQueryText(ctx) {
     const chat = ctx?.chat ?? [];
     const n = Number(settings().relevanceWindow) > 0 ? Number(settings().relevanceWindow) : 3;
-    return chat.filter(m => m && !m.is_system).slice(-n).map(m => String(m.mes ?? '')).join('\n');
+    const compressedTo = getCompress()?.cutMesId ?? -1;
+    return chat.filter((m, i) => m && (!m.is_system || (i <= compressedTo && !m.extra?.type))).slice(-n).map(m => String(m.mes ?? '')).join('\n');
 }
 
 async function onChatChanged() {
     clearInjection();
     await refreshIndex();
     // Re-assert the compression recap for the newly-loaded chat (or clear it).
-    applyRecapFromMarker(settings());
+    applyRecapFromMarker();
 }
 
 /** Minimum chat length before compression is worthwhile. */
@@ -355,7 +357,7 @@ async function addSettingsPanel() {
         saveSettingsDebounced();
     });
     $('#npcmem_summary_tokens').val(s.summaryTokens).on('input', function () {
-        s.summaryTokens = Math.max(64, Number($(this).val()) || 512);
+        s.summaryTokens = Math.max(64, Number($(this).val()) || 1024);
         saveSettingsDebounced();
     });
     renderProfileOptions(s.summaryProfile);
@@ -369,6 +371,10 @@ async function addSettingsPanel() {
     });
     $('#npcmem_keeplast').val(s.compressKeepLast).on('input', function () {
         s.compressKeepLast = Math.max(0, Number($(this).val()) || 0);
+        saveSettingsDebounced();
+    });
+    $('#npcmem_recap_tokens').val(s.recapTokens).on('input', function () {
+        s.recapTokens = Math.max(256, Number($(this).val()) || DEFAULT_RECAP_TOKENS);
         saveSettingsDebounced();
     });
     $('#npcmem_refresh').on('click', () => refreshIndex());
@@ -542,7 +548,7 @@ export async function init() {
     // Initial load if a chat is already open.
     if (getContext()?.getCurrentChatId?.()) {
         await refreshIndex();
-        applyRecapFromMarker(settings());
+        applyRecapFromMarker();
     }
 
     console.info(`${LOG} initialized.`);

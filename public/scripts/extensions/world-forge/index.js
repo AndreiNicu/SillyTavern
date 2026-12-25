@@ -4,7 +4,7 @@ import { ConnectionManagerRequestService } from '../shared.js';
 import { getBase64Async, saveBase64AsFile, getFileExtension } from '../../utils.js';
 import { isDirectorCharacter } from '../../group-chats.js';
 import { parseLlmJson, describeUnreadableReply } from '../../llm-json.js';
-import { applyScanToRoster, buildCastIds, castPromptLines, forgetScanned, locationChanged, plausibleDayAdvance } from './scene-roster.js';
+import { applyScanToRoster, buildCastIds, castPromptLines, forgetScanned, isReply, locationChanged, plausibleDayAdvance } from './scene-roster.js';
 import {
     loadWorldInfo,
     saveWorldInfo,
@@ -2557,7 +2557,7 @@ function onScannedMessagesDeleted() {
     scanRewinds++;
     const left = new Set(chat);
     const gone = scannedMessages.flatMap((m, i) => left.has(m) ? [] : [i]);
-    const goneReplies = gone.filter(i => !scannedMessages[i].is_user && !scannedMessages[i].is_system).length;
+    const goneReplies = gone.filter(i => isReply(scannedMessages[i])).length;
     lastAutoScanMsgCount = Math.min(Math.max(0, lastAutoScanMsgCount - goneReplies), aiMessageCount());
     if (forgetScanned(getSceneData(), gone, true)) onScanRewound();
 }
@@ -2587,9 +2587,9 @@ function onScannedChatChanged() {
     lastAutoScanMsgCount = aiMessageCount();
 }
 
-/** Count of AI (non-user, non-system) messages in the chat, or in its first `end` messages. */
+/** Count of AI messages in the chat, hidden ones included, or in its first `end` messages. */
 function aiMessageCount(end = undefined) {
-    return Array.isArray(chat) ? chat.slice(0, end).filter(m => m && !m.is_user && !m.is_system).length : 0;
+    return Array.isArray(chat) ? chat.slice(0, end).filter(isReply).length : 0;
 }
 
 /**

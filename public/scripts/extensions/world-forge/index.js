@@ -4,7 +4,7 @@ import { ConnectionManagerRequestService } from '../shared.js';
 import { getBase64Async, saveBase64AsFile, getFileExtension } from '../../utils.js';
 import { isDirectorCharacter } from '../../group-chats.js';
 import { parseLlmJson, describeUnreadableReply } from '../../llm-json.js';
-import { applyScanToRoster, buildCastIds, castPromptLines, forgetScanned, locationChanged, plausibleDayAdvance } from './scene-roster.js';
+import { applyScanToRoster, buildCastIds, castPromptLines, forgetScanned, isReply, locationChanged, plausibleDayAdvance } from './scene-roster.js';
 import {
     loadWorldInfo,
     saveWorldInfo,
@@ -2496,6 +2496,7 @@ async function refreshSceneFromChat() {
     if (typeof parsed.location === 'string' && parsed.location.trim()) {
         scene.location = parsed.location.trim();
     }
+    const timeBefore = scene.time;
     if (typeof parsed.time === 'string' && parsed.time.trim()) {
         scene.time = parsed.time.trim();
     }
@@ -2506,7 +2507,7 @@ async function refreshSceneFromChat() {
     }
     // Day only auto-advances once the user has opted in by setting a day (>= 1),
     // and only on explicit in-text time skips — never reset or started from a scan.
-    const added = scene.day >= 1 ? plausibleDayAdvance(parsed.dayAdvance, newText) : 0;
+    const added = scene.day >= 1 ? plausibleDayAdvance(parsed.dayAdvance, newText, timeBefore, parsed.time) : 0;
     scene.day += added;
     scene.scannedTo = scannedTo;
     scannedMessages = chat.slice(0, scannedTo);
@@ -2516,7 +2517,8 @@ async function refreshSceneFromChat() {
     const { removed, renamed } = applyScanToRoster(scene, parsed, roster, {
         transcript,
         moved,
-        partial: read.repaired === 'truncated',
+        // Also when the model left the list out: that says nothing about who is there.
+        partial: read.repaired === 'truncated' || !Array.isArray(parsed.present),
     });
     // Portraits are stored by name, so one saved under the old name comes along.
     for (const [from, to] of renamed) {
@@ -2555,7 +2557,7 @@ function onScannedMessagesDeleted() {
     scanRewinds++;
     const left = new Set(chat);
     const gone = scannedMessages.flatMap((m, i) => left.has(m) ? [] : [i]);
-    const goneReplies = gone.filter(i => !scannedMessages[i].is_user && !scannedMessages[i].is_system).length;
+    const goneReplies = gone.filter(i => isReply(scannedMessages[i])).length;
     lastAutoScanMsgCount = Math.min(Math.max(0, lastAutoScanMsgCount - goneReplies), aiMessageCount());
     if (forgetScanned(getSceneData(), gone, true)) onScanRewound();
 }
@@ -2585,9 +2587,9 @@ function onScannedChatChanged() {
     lastAutoScanMsgCount = aiMessageCount();
 }
 
-/** Count of AI (non-user, non-system) messages in the chat, or in its first `end` messages. */
+/** Count of AI messages in the chat, hidden ones included, or in its first `end` messages. */
 function aiMessageCount(end = undefined) {
-    return Array.isArray(chat) ? chat.slice(0, end).filter(m => m && !m.is_user && !m.is_system).length : 0;
+    return Array.isArray(chat) ? chat.slice(0, end).filter(isReply).length : 0;
 }
 
 /**
@@ -2615,6 +2617,8 @@ async function maybeAutoScan() {
         lastAutoScanMsgCount = aiMessageCount();
         updateSceneExtensionPrompt();
         if (sceneOpen) renderScene();
+        // The error of an earlier refresh no longer applies.
+        if ($sceneStatus?.hasClass('wf_scene_error')) setSceneStatus('');
         if (removed) log(`auto-scan dropped ${removed} from the scene`);
     } catch (e) {
         // Non-fatal: a flaky scan must never interrupt the chat.

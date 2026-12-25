@@ -98,10 +98,14 @@ function scanValue(s, start) {
     return { end: -1, cuts };
 }
 
+/** A whole string, or a colon with no value after it. Strings are matched so that a ":]" inside one is left alone. */
+const STRING_OR_BARE_KEY = /"(?:\\.|[^"\\])*"|:(?=\s*[,}\]])/g;
+
 /** Cheap fixes for near-JSON that small models produce. */
 function repairJsonText(s) {
     return s
         .replace(/[“”„‟]/g, '"') // curly double quotes used as delimiters
+        .replace(STRING_OR_BARE_KEY, m => (m === ':' ? ': null' : m)) // "left":}
         .replace(/,\s*([}\]])/g, '$1'); // trailing commas
 }
 
@@ -186,7 +190,7 @@ function parseFrom(text, shape) {
  * @param {string} text Raw model output (content only)
  * @param {'object'|'array'} shape What the caller asked the model for
  * @returns {{ value: any, repaired: false | 'syntax' | 'truncated' } | null}
- *   `repaired` is 'syntax' when small fixes (trailing commas, curly quotes) were
+ *   `repaired` is 'syntax' when small fixes (trailing commas, curly quotes, a key without a value) were
  *   needed, 'truncated' when the reply was cut off and only its complete part was
  *   kept — callers should not read anything into fields missing from it.
  */

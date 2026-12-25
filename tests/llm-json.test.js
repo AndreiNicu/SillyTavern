@@ -32,6 +32,12 @@ describe('parseLlmJson — object', () => {
         expect(r?.value).toEqual({ location: 'the tavern', present: [{ name: 'Lyra' }] });
         expect(r?.repaired).toBe('syntax');
     });
+    test('a key without a value reads as null', () => {
+        const r = parseLlmJson('{"location": "the tavern", "dayAdvance": 1, "present": [{"name": "Lyra", "mood": "wry :]"}], "left":}', 'object');
+        expect(r).toEqual({ value: { location: 'the tavern', dayAdvance: 1, present: [{ name: 'Lyra', mood: 'wry :]' }], left: null }, repaired: 'syntax' });
+        expect(parseLlmJson('{"time": , "present": [{"name": "Lyra", "mood": }], "left":\n}', 'object')?.value)
+            .toEqual({ time: null, present: [{ name: 'Lyra', mood: null }], left: null });
+    });
     test('cut off mid-answer keeps the complete part', () => {
         const cut = '{"location": "the tavern", "time": "night", "present": [{"name": "Lyra", "role": "npc", "mood": "calm"}, {"name": "Br';
         const r = parseLlmJson(cut, 'object');

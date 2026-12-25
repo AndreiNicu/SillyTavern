@@ -107,8 +107,10 @@ const SUMMARY_LEN = 220;
  * A full roleplay message often runs well past a thousand characters; keep
  * enough that a beat appearing in the back half of a message (e.g. an NPC
  * noticing {{user}} mid-scene) still reaches the summarizer instead of being
- * truncated away before it can become a durable memory. */
-const EVENT_TEXT_LEN = 2000;
+ * truncated away before it can become a durable memory, or an NPC who acts only
+ * there being left with a scene they were not in. Cut to SUMMARY_LEN once
+ * summarized, so the store stays small. */
+const EVENT_TEXT_LEN = 5000;
 
 /**
  * Condense message prose into a single line: drop markdown emphasis and quotes,
@@ -213,8 +215,9 @@ export function clearCompress() {
     delete root().compress;
 }
 
-/** Max long-term memories retained per NPC (oldest dropped beyond this). */
-const MAX_LONGTERM = 30;
+/** Max long-term memories retained per NPC (oldest dropped beyond this). Leaves
+ * summarize.js several tries at merging the older ones before any is lost. */
+const MAX_LONGTERM = 40;
 
 const norm = (s) => String(s ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
 

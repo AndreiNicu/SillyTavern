@@ -79,13 +79,58 @@ export function isRunaway(text) {
     return String(text ?? '').length > MAX_FACT_LEN || isLooping(text);
 }
 
+/** Sentence-ending punctuation, and quotes or brackets that may close after it. */
+const SENTENCE_END = /[.!?…。！？]["'”’»)\]*_]*(?=\s|$)/g;
+
+/** Whether a text ends at the end of a sentence. */
+export const endsCleanly = text => /[.!?…。！？]["'”’»)\]*_]*$/.test(String(text ?? '').trim());
+
 /**
- * Parse an LLM list response into clean fact lines, without runaway ones.
+ * Drop the unfinished sentence a reply ends on when it ran out of tokens. A text
+ * without any finished sentence is returned as it is.
+ * @param {string} text
+ * @returns {string}
+ */
+export function cutToSentence(text) {
+    const s = String(text ?? '').trim();
+    if (endsCleanly(s)) return s;
+    const last = [...s.matchAll(SENTENCE_END)].pop();
+    return last ? s.slice(0, last.index + last[0].length) : s;
+}
+
+/** What makes two lines the same: their words, not their case or punctuation. */
+const lineKey = line => (line.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(' ');
+
+/** The lines without repeats, and without a last line cut off while repeating an earlier one. */
+export function uniqueLines(lines) {
+    const seen = new Set();
+    return lines.filter((line, i) => {
+        const key = lineKey(line);
+        if (seen.has(key)) return false;
+        if (i === lines.length - 1 && key.length >= 8 && [...seen].some(k => k.startsWith(key))) return false;
+        seen.add(key);
+        return true;
+    });
+}
+
+/**
+ * Parse an LLM list response into clean fact lines, without repeats, runaway
+ * lines and a last line that was cut off. When a line comes up three times the model was looping, so nothing
+ * after the first repeat counts.
  * @param {string} text
  * @returns {string[]}
  */
 export function parseFacts(text) {
-    return parseLines(text).filter(l => !isRunaway(l));
+    let lines = parseLines(text);
+    const keys = lines.map(lineKey);
+    if (keys.some(key => keys.filter(k => k === key).length >= 3)) {
+        const repeat = keys.findIndex((key, i) => keys.indexOf(key) < i);
+        lines = lines.slice(0, repeat);
+    }
+    // Only when the others are full sentences; some models never write the full stop.
+    const cutOff = lines.length > 1 && !endsCleanly(lines.at(-1)) && lines.slice(0, -1).every(endsCleanly);
+    if (cutOff) lines = lines.slice(0, -1);
+    return uniqueLines(lines).filter(l => !isRunaway(l));
 }
 
 /**

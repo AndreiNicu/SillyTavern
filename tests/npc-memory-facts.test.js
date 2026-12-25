@@ -1,5 +1,5 @@
 import { describe, test, expect } from '@jest/globals';
-import { isEmptyReply, parseFacts } from '../public/scripts/extensions/npc-memory/facts.js';
+import { cutToSentence, isEmptyReply, parseFacts } from '../public/scripts/extensions/npc-memory/facts.js';
 
 const EMPTY = [
     '', '  \n ', 'NONE', 'none.', '(none)', '"NONE"', '{}', '[]', '{ }', '[\n]', 'null', 'undefined', 'N/A', 'n/a.', 'nothing',
@@ -38,6 +38,15 @@ describe('parseFacts', () => {
     test('keeps facts that begin with a "nothing" word', () => {
         expect(parseFacts('None of them knew Anna lied.')).toEqual(['None of them knew Anna lied.']);
     });
+    test('a loop over several lines keeps what came before it, once', () => {
+        const key = 'Anna kept the key.';
+        expect(parseFacts(`Tom lied to her.\n${`${key}\n`.repeat(9)}Anna kept th`)).toEqual(['Tom lied to her.', key]);
+        expect(parseFacts(`${`${key}\nTom lied to her.\n`.repeat(4)}Anna left to`)).toEqual([key, 'Tom lied to her.']);
+    });
+    test('repeated lines and a cut-off copy are dropped', () => {
+        expect(parseFacts('Anna kept the key.\n- anna kept the key\nTom lied to her.')).toEqual(['Anna kept the key.', 'Tom lied to her.']);
+        expect(parseFacts('Anna kept the key.\nTom lied to her.\nAnna kept th')).toEqual(['Anna kept the key.', 'Tom lied to her.']);
+    });
     test('drops runaway lines and keeps the rest', () => {
         const loop = 'He moved as though through water. ';
         expect(parseFacts(`- Anna kept the key.\n- ${loop.repeat(4)}\n- ${'word '.repeat(150)}`)).toEqual(['Anna kept the key.']);
@@ -45,4 +54,20 @@ describe('parseFacts', () => {
         expect(parseFacts('Anna said no. No. No. No.')).toHaveLength(1);
         expect(parseFacts('Anna told Tom about the house, Rachel about the house and Zoe about the house.')).toHaveLength(1);
     });
+});
+
+test('a last line cut off mid-sentence is dropped, unless no line ends in a full stop', () => {
+    expect(parseFacts('Anna promised to wait.\nShe hid the key under the')).toEqual(['Anna promised to wait.']);
+    expect(parseFacts('Anna promised to wait\nShe hid the key')).toEqual(['Anna promised to wait', 'She hid the key']);
+    expect(parseFacts('Anna promised to wait')).toEqual(['Anna promised to wait']);
+});
+
+test('cutToSentence drops only an unfinished ending', () => {
+    for (const [text, expected] of [
+        ['He left. She stayed.', 'He left. She stayed.'],
+        ['He left. She stayed at the', 'He left.'],
+        ['He said "Go." Then she', 'He said "Go."'],
+        ['It cost 3.50 and', 'It cost 3.50 and'],
+        ['', ''],
+    ]) expect(cutToSentence(text)).toBe(expected);
 });

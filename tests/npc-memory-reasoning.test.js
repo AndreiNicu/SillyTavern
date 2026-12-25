@@ -1,5 +1,5 @@
 import { describe, test, expect } from '@jest/globals';
-import { looksLikeReasoning, isLeakedReply, dropLeakedReplies } from '../public/scripts/extensions/npc-memory/reasoning.js';
+import { looksLikeReasoning, isLeakedReply, isEmptyReply, dropLeakedReplies } from '../public/scripts/extensions/npc-memory/reasoning.js';
 
 const PLAN = 'The user wants a quiet scene. Let me draft: Anna waits.';
 const ONE_SIGN = 'Let me write five paragraphs. Anna waits on the porch.';
@@ -22,12 +22,30 @@ describe('isLeakedReply', () => {
         expect(isLeakedReply(reply(PLAN))).toBe(true);
         expect(isLeakedReply({ name: 'Narrator', mes: PLAN, extra: {} })).toBe(false);
         expect(isLeakedReply({ ...reply(PLAN), is_user: true })).toBe(false);
-        expect(isLeakedReply({ ...reply(PLAN), is_system: true })).toBe(false);
         expect(isLeakedReply(undefined)).toBe(false);
+    });
+    test('a reply hidden by compression still counts, a tool call does not', () => {
+        expect(isLeakedReply({ ...reply(PLAN), is_system: true })).toBe(true);
+        expect(isLeakedReply({ ...reply(PLAN, { tool_invocations: [{}] }), is_system: true })).toBe(false);
     });
     test('planning inside a reasoning block or a turn tag does not count', () => {
         expect(isLeakedReply(reply(`<think>${PLAN}</think>Anna waits.`))).toBe(false);
         expect(isLeakedReply(reply('Let me write this down, she says. <!--npcmem:{"v":1,"withUser":true}-->'))).toBe(false);
+    });
+});
+
+describe('isEmptyReply', () => {
+    test('nothing besides reasoning and turn tags is empty', () => {
+        for (const mes of ['', ' \n', '<think>Anna waits.</think>', '<think>Anna wai', '<!--npcmem:{"v":1}-->']) {
+            expect(isEmptyReply(reply(mes))).toBe(true);
+        }
+        expect(isEmptyReply(reply('<think>Hm.</think>Anna waits.'))).toBe(false);
+    });
+    test('media, a tool call, the user and SillyTavern may send no text', () => {
+        expect(isEmptyReply(reply('', { media: [{}] }))).toBe(false);
+        expect(isEmptyReply(reply('', { swipe_tool_calls: [{}] }))).toBe(false);
+        expect(isEmptyReply({ ...reply(''), is_user: true })).toBe(false);
+        expect(isEmptyReply({ ...reply(''), is_system: true })).toBe(false);
     });
 });
 
@@ -42,6 +60,10 @@ describe('dropLeakedReplies', () => {
         const messages = [{ ...reply(`${PLAN}\nAnna waits.`), original_mes: 'Anna waits.' }, { ...reply('Anna waits.'), original_mes: PLAN }];
         expect(dropLeakedReplies(messages)).toBe(1);
         expect(messages[0].original_mes).toBe('Anna waits.');
+    });
+    test('no messages and an emptied message are fine', () => {
+        expect(dropLeakedReplies([], 'continue')).toBe(0);
+        expect(dropLeakedReplies([{ ...reply(PLAN), original_mes: '' }])).toBe(0);
     });
     test('the message being continued stays', () => {
         const messages = [reply(PLAN), user('Hi'), reply(PLAN)];

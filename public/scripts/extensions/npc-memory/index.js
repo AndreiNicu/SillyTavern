@@ -23,7 +23,7 @@ import { ensureRecord, save as saveStore, allRecords, getRecord, bumpPending, re
 import { buildInjectionText, applyInjection, clearInjection } from './injector.js';
 import { captureFromMessage, commitCaptured, forgetCapture } from './capture.js';
 import { runBatchSummary } from './summarize.js';
-import { dropLeakedReplies, isLeakedReply } from './reasoning.js';
+import { dropLeakedReplies, isEmptyReply, isLeakedReply } from './reasoning.js';
 import { compressChat, uncompressChat, applyRecapFromMarker } from './compress.js';
 import { DEFAULT_RECAP_TOKENS, MIN_RECAP_TOKENS } from './recap.js';
 import { openMemoryManager } from './manage.js';
@@ -298,15 +298,13 @@ globalThis.npcMemory_dropLeakedReplies = function (messages, _contextSize, _abor
  * @param {string} [type]  As for `onCharacterMessage`.
  */
 function warnAboutReply(message, type) {
-    if (!message?.extra?.api || ['first_message', 'command', 'extension'].includes(type)) return;
+    if (['first_message', 'command', 'extension'].includes(type)) return;
     if (dropsLeaked() && isLeakedReply(message)) {
         warnToast('This reply looks like the model\'s planning, not the story. It is left out of memory and later prompts. Swipe for a new one.');
     } else if (isEmptyReply(message)) {
         warnIfStaysEmpty(message);
     }
 }
-
-const isEmptyReply = message => !String(message.mes ?? '').trim() && !message.extra?.media?.length;
 
 /** An empty reply is normal when the model calls a tool: more follows, so wait until it is done. */
 function warnIfStaysEmpty(message) {

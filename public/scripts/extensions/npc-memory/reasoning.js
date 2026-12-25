@@ -54,13 +54,26 @@ const squash = text => text.replace(/\s+/g, ' ').trim();
 /**
  * True when a chat message is a generated reply that is only leaked planning.
  * Greetings and imported or hand-written messages never are: nothing generated them.
+ * Hidden replies count, as chat compression hides messages that are still read.
  * @param {object} message  Chat message.
  * @param {string} [mes]  Its text, when `message.mes` was changed for the prompt.
  * @returns {boolean}
  */
 export function isLeakedReply(message, mes = message?.mes) {
-    if (!message?.extra?.api || message.is_user || message.is_system) return false;
+    if (!message?.extra?.api || message.is_user || message.extra.tool_invocations) return false;
     return looksLikeReasoning(stripTags(stripReasoning(mes)), message.extra.reasoning);
+}
+
+/**
+ * True when a generated reply has nothing to show: no text besides reasoning
+ * and turn tags, no media, and no tool call it made way for.
+ * @param {object} message  Chat message.
+ * @returns {boolean}
+ */
+export function isEmptyReply(message) {
+    if (!message?.extra?.api || message.is_user || message.is_system) return false;
+    const { media, swipe_tool_calls } = message.extra;
+    return !media?.length && !swipe_tool_calls?.length && !stripTags(stripReasoning(message.mes)).trim();
 }
 
 /**

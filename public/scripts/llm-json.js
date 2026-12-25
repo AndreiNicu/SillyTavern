@@ -5,8 +5,8 @@
  * Small and reasoning models vary a lot in how they wrap a JSON answer: code
  * fences, prose around it, `<think>` blocks (closed, opened by the chat template
  * so only `</think>` shows up, or never closed because the token budget ran out),
- * trailing commas, curly quotes, an answer cut off mid-object. These helpers take
- * all of that in their stride and report *why* a reply couldn't be read, so a
+ * trailing commas, curly quotes, keys without a value, an answer cut off
+ * mid-object. These helpers take all of that in their stride and report *why* a reply couldn't be read, so a
  * failure is diagnosable instead of a bare "could not parse".
  *
  * Pure: no imports, no DOM, so it can be unit-tested under node. Not for parsing

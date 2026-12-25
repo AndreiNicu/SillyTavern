@@ -278,7 +278,8 @@ function recentQueryText(ctx) {
     const chat = ctx?.chat ?? [];
     const n = Number(settings().relevanceWindow) > 0 ? Number(settings().relevanceWindow) : 3;
     const compressedTo = getCompress()?.cutMesId ?? -1;
-    return chat.filter((m, i) => m && (!m.is_system || (i <= compressedTo && !m.extra?.type))).slice(-n).map(m => String(m.mes ?? '')).join('\n');
+    const isStory = ({ type, tool_invocations } = {}) => !tool_invocations && (!type || type === 'narrator');
+    return chat.filter((m, i) => m && (!m.is_system || (i <= compressedTo && isStory(m.extra)))).slice(-n).map(m => String(m.mes ?? '')).join('\n');
 }
 
 async function onChatChanged() {

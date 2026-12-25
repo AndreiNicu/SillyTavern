@@ -248,16 +248,21 @@ test('plausibleDayAdvance needs a skip of that length in the new text', () => {
         [1, 'They have lunch by the pool.', 0],
         [4, 'He falls asleep. Dawn finds him on the couch.', 1],
         [1, 'Anna says "I woke at six." They eat.', 0],
+        [1, 'In the wake of the argument, nobody speaks.', 0],
+        [1, 'You wake up on the couch.', 1],
+        [1, 'She drops her overnight bag by the door.', 0],
+        [1, 'Dawn: She smiles and sits down.', 0],
+        [1, 'He waves at Dawn. Dawn waves back.', 0],
     ]) expect([claimed, text, plausibleDayAdvance(claimed, text)]).toEqual([claimed, text, expected]);
 });
 
 test('plausibleDayAdvance takes a clock that went back as a night', () => {
     const days = (before, after, claimed = 1) => plausibleDayAdvance(claimed, 'Anna pours coffee.', before, after);
     for (const [before, after] of [
-        ['night', 'morning'], ['11:30 PM', '8:00 AM'], ['evening', '7 a.m.'], ['1:00 AM', 'morning'], ['22:15', '06:40'], ['afternoon', 'early morning'],
+        ['night', 'morning'], ['11:30 PM', '8:00 AM'], ['evening', '7 a.m.'], ['1:00 AM', 'morning'], ['22:15', '06:40'], ['12:00 midnight', '8:00 AM'], ['afternoon', 'early morning'],
     ]) expect([before, after, days(before, after)]).toEqual([before, after, 1]);
     for (const [before, after] of [
-        ['morning', 'afternoon'], ['10:00 AM', 'morning'], ['4:15 PM', '4:00 PM'], ['night', '1:00 AM'], ['evening', 'midnight'], ['', 'morning'], ['night', ''], ['Friday', 'morning'],
+        ['morning', 'afternoon'], ['10:00 AM', 'morning'], ['4:15 PM', '4:00 PM'], ['night', '1:00 AM'], ['3:30 AM', '4:15 AM'], ['11:00 PM', '12:00 midnight'], ['evening', 'midnight'], ['', 'morning'], ['night', ''], ['Friday', 'morning'],
     ]) expect([before, after, days(before, after)]).toEqual([before, after, 0]);
     expect(days('night', 'morning', 0)).toBe(0);
     expect(days('night', 'morning', 5)).toBe(1);

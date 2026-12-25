@@ -55,3 +55,10 @@ describe('extendRecap', () => {
         }
     });
 });
+
+test('a short older part is asked to become shorter than it is', async () => {
+    const { ask, prompts } = model({ merged: `${'z'.repeat(500)}.`, part: `${'y'.repeat(3500)}.` });
+    const result = await extendRecap(ask, [`${'x'.repeat(1199)}.`], ['Anna: Hi.'], 1000);
+    expect(prompts.at(-1)).toContain('about 120 words');
+    expect(result[0]).toHaveLength(501);
+});

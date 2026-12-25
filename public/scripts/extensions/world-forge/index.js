@@ -2617,8 +2617,7 @@ async function maybeAutoScan() {
         lastAutoScanMsgCount = aiMessageCount();
         updateSceneExtensionPrompt();
         if (sceneOpen) renderScene();
-        // The error of an earlier refresh no longer applies.
-        if ($sceneStatus?.hasClass('wf_scene_error')) setSceneStatus('');
+        if (scanErrorShown) setSceneStatus('');
         if (removed) log(`auto-scan dropped ${removed} from the scene`);
     } catch (e) {
         // Non-fatal: a flaky scan must never interrupt the chat.
@@ -3494,7 +3493,11 @@ let $sceneWindow = null;
 let $sceneStatus = null;
 let sceneOpen = false;
 
+/** Whether the status line shows a failed scan, which the next good one settles. */
+let scanErrorShown = false;
+
 function setSceneStatus(text, isError = false) {
+    scanErrorShown = false;
     if (!$sceneStatus) return;
     $sceneStatus.text(text || '');
     $sceneStatus.toggleClass('wf_scene_error', !!isError);
@@ -4130,6 +4133,7 @@ async function onSceneRefresh() {
     } catch (error) {
         warn('scene refresh failed', error);
         setSceneStatus(error?.message || String(error), true);
+        scanErrorShown = true;
     } finally {
         $('#wf_scene_refresh').removeClass('wf_scene_busy');
     }

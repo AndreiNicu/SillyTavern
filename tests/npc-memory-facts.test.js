@@ -68,6 +68,18 @@ test('cutToSentence drops only an unfinished ending', () => {
         ['He left. She stayed at the', 'He left.'],
         ['He said "Go." Then she', 'He said "Go."'],
         ['It cost 3.50 and', 'It cost 3.50 and'],
+        ['Anna left. Mr. Black went to the', 'Anna left.'],
+        ['安娜走了。汤姆留在', '安娜走了。'],
         ['', ''],
     ]) expect(cutToSentence(text)).toBe(expected);
+});
+
+test('parseFacts cuts at the line that loops, not at an earlier line said twice', () => {
+    expect(parseFacts('Anna kept the key.\nTom lied.\nAnna kept the key.\nBram left town.\nHe smiled.\nHe smiled.\nHe smiled.'))
+        .toEqual(['Anna kept the key.', 'Tom lied.', 'Bram left town.', 'He smiled.']);
+});
+
+test('a finished last line that starts like an earlier one is kept', () => {
+    expect(parseFacts('Tom likes Catherine.\nTom likes Cat.')).toEqual(['Tom likes Catherine.', 'Tom likes Cat.']);
+    expect(parseFacts('Tom likes Catherine\nTom likes Cath')).toEqual(['Tom likes Catherine']);
 });

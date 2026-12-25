@@ -175,7 +175,11 @@ const NEXT_UNIT = /(?<!\b(?:in|within|for) )\bthe (?:next|following) (week|month
 const SPEECH = /"[^"\n]*"|“[^”\n]*”|«[^»\n]*»/g;
 const OVERNIGHT = /\b(?:next|following) (?:day|morning|afternoon|evening|night)\b/g;
 /** A night that passed without one of the phrases above. Falling asleep is left out: the waking that follows would count again. */
-const NEW_DAY = /\b(?:woke|wakes?|awoke|awakens?|awakened|overnight|dawn|daybreak|sunrise|first light|(?:a|the) new day|by morning|morning (?:comes|came|arrives|arrived|breaks|broke)|the night (?:passes|passed)|skip (?:ahead |forward )?to (?:tomorrow|morning))\b/;
+const NEW_DAY = /\b(?:woke|(?<!\b(?:the|a|his|her|its|their) )wakes?|awoke|awakens?|awakened|overnight(?! (?:bag|case|shift|train|bus|flight|guest))|dawn|daybreak|sunrise|first light|(?:a|the) new day|by morning|morning (?:comes|came|arrives|arrived|breaks|broke)|the night (?:passes|passed)|skip (?:ahead |forward )?to (?:tomorrow|morning))\b/;
+
+/** "Dawn" as somebody's name: speaking, or capitalized inside a sentence. */
+const DAWN_SPEAKS = /^Dawn\b[^:.\n]{0,30}:/m;
+const DAWN_NAMED = /[\p{Ll},;] Dawn\b/u;
 
 /** Hours the times of day cover; past midnight counts on from 24. */
 const DAY_PARTS = [
@@ -187,6 +191,7 @@ const DAY_PARTS = [
 function hoursOf(time) {
     const text = String(time ?? '').toLowerCase();
     const clock = text.match(/\b(\d{1,2})(?:[:.](\d{2}))?\s*([ap])\.?m\b/) ?? text.match(/\b(\d{1,2}):(\d{2})\b/);
+    if (clock && !clock[3] && clock[1] === '12' && text.includes('midnight')) return [24, 24];
     if (clock) {
         const hour = (clock[3] ? Number(clock[1]) % 12 + (clock[3] === 'p' ? 12 : 0) : Number(clock[1])) + Number(clock[2] ?? 0) / 60;
         return hour < 4 ? [hour + 24, hour + 24] : [hour, hour];
@@ -195,10 +200,14 @@ function hoursOf(time) {
     return part ? [part[1], part[2]] : null;
 }
 
-/** Whether the clock went back, as it does overnight. Two hours of slack, since the side LLM rewords times. */
+/**
+ * Whether the clock went back, as it does overnight. Two hours of slack, since
+ * the side LLM rewords times; also from the small hours to the morning, so that
+ * 3:30 to 4:15 AM stays the same night.
+ */
 function clockWentBack(before, after) {
     const [from, to] = [hoursOf(before), hoursOf(after)];
-    return !!from && !!to && from[0] - to[1] >= 2;
+    return !!from && !!to && from[0] - to[1] >= 2 && to[1] + 24 - from[0] >= 2;
 }
 
 /**
@@ -216,7 +225,9 @@ function clockWentBack(before, after) {
 export function plausibleDayAdvance(claimed, newText, timeBefore = '', timeAfter = '') {
     const days = Math.round(Number(claimed));
     if (!Number.isFinite(days) || days <= 0 || !String(newText ?? '').trim()) return 0;
-    const text = String(newText).replace(SPEECH, '"').toLowerCase().replace(/\s+/g, ' ');
+    let narration = String(newText).replace(SPEECH, '"');
+    if (DAWN_SPEAKS.test(narration) || DAWN_NAMED.test(narration)) narration = narration.replace(/\bDawn\b/g, '');
+    const text = narration.toLowerCase().replace(/\s+/g, ' ');
     let stated = [...text.matchAll(OVERNIGHT)].length;
     for (const [, unit] of text.matchAll(NEXT_UNIT)) stated += UNIT_DAYS[unit];
     for (const [, n1, unit1, n2, unit2] of text.matchAll(TIME_SKIP)) {

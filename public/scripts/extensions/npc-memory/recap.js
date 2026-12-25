@@ -94,7 +94,7 @@ async function condense(ask, parts, budget) {
     while (from > 1 && kept + parts[from - 1].length <= limit / 3) kept += parts[--from].length;
 
     const old = joinParts(parts.slice(0, from));
-    const target = Math.min(old.length, limit * 0.4);
+    const target = Math.min(old.length * 0.6, limit * 0.4);
     const prompt =
         'Below is the older part of a "story so far" recap of a roleplay. Shorten it to about ' +
         `${Math.round(target / CHARS_PER_WORD)} words. Cover the whole period from its first event to its last, in order. ` +

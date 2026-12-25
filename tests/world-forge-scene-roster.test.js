@@ -312,3 +312,29 @@ test('isReply keeps counting replies that chat compression hid', () => {
     for (const extra of [{ type: 'comment' }, { type: 'help' }, { tool_invocations: [] }]) expect(isReply({ is_system: true, extra })).toBe(false);
     expect(isReply(undefined)).toBe(false);
 });
+
+describe('temporary NPCs', () => {
+    const temps = [{ id: 'marta_kowalski', name: 'Marta Kowalski', aliases: ['Inspector'], roleHint: '', personality: '', ideas: '' }];
+    const ctx = context({ temps });
+    test('are recognised by first name and alias, and are never cards or the player', () => {
+        for (const name of ['Marta', 'inspector', 'Marta Kowalski:character', 'Marta:user']) {
+            expect(scan([], [name], { ctx }).present).toEqual(['Marta Kowalski:npc']);
+        }
+        expect(scan(['Marta'], ['Marta Kowalski'], { ctx }).present).toEqual(['Marta Kowalski:npc']);
+        expect(scan(['Marta Kowalski'], [], { ctx, left: ['Marta'] }).present).toEqual([]);
+    });
+    test('do not take names from the cast or the player', () => {
+        const annas = context({ temps: [{ ...temps[0], name: 'Anna Kowalski' }] });
+        expect(scan([], ['Anna'], { ctx: annas }).present).toEqual(['Anna Johansson:npc']);
+        // The transcript only says "Anna", but this Anna is somebody else.
+        expect(scan([], ['Anna Kowalski'], { ctx: annas, transcript: 'Anna nods.' }).present).toEqual(['Anna Kowalski:npc']);
+        const player = context({ temps, userName: 'Marta' });
+        expect(scan(['Marta:user'], ['Marta', 'Marta Kowalski'], { ctx: player }).present).toEqual(['Marta:user', 'Marta Kowalski:npc']);
+    });
+    test('leave when the scene moves on without them', () => {
+        expect(scan(['Marta Kowalski', 'Anna Johansson'], [], { ctx, moved: true }).present).toEqual(['Anna Johansson:npc']);
+    });
+    test('are named in the scan prompt', () => {
+        expect(castPromptLines(ctx).join()).toContain('Zoe Quinn, Marta Kowalski.');
+    });
+});

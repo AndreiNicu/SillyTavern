@@ -6,6 +6,7 @@ import { isDirectorCharacter } from '../../group-chats.js';
 import { isLeakedReply } from '../npc-memory/reasoning.js';
 import { parseLlmJson, describeUnreadableReply } from '../../llm-json.js';
 import { applyScanToRoster, buildCastIds, castPromptLines, forgetScanned, isReply, locationChanged, plausibleDayAdvance } from './scene-roster.js';
+import { MAX_TEMP_NPCS, TEMP_NPC_LIMITS, findTempNpc, normalizeTempNpcs, parseTempNpcImport, saveTempNpc, tempNpcLines } from './temp-npcs.js';
 import {
     loadWorldInfo,
     saveWorldInfo,
@@ -630,6 +631,9 @@ function defaultSceneData() {
         // counter the same way the weekday and calendar month are — never stored
         // as a current position, and never asked of the model. Empty = none.
         cycles: [],
+        // Supporting characters added to this chat only (temp-npcs.js). Apart from
+        // `present`, so leaving the scene keeps their profile. Also read by npc-memory.
+        tempNpcs: [],
     };
 }
 
@@ -719,6 +723,8 @@ function getSceneData() {
         c.startDay = ((startDay - 1) % length) + 1;
         c.suspended = !!c.suspended;
     }
+    if (!Array.isArray(s.tempNpcs)) s.tempNpcs = [];
+    normalizeTempNpcs(s.tempNpcs);
     return s;
 }
 
@@ -808,14 +814,15 @@ let worldCast = { npcs: [], userAliases: [] };
  * (case-insensitive), else the slug of the name itself. A name several npcs
  * share (a family surname) identifies nobody. The same resolution npc-memory applies to
  * the scene roster (`resolveNameToId`), so a character's cycle and memory always
- * agree on who they are.
+ * agree on who they are. A temporary NPC has the id saved with their profile.
  * @param {string} name
+ * @param {import('./temp-npcs.js').TempNpc[]} [tempNpcs]
  * @returns {string} '' for an empty or shared name
  */
-function npcIdForName(name) {
+function npcIdForName(name, tempNpcs = []) {
     const who = String(name || '').trim();
     if (!who) return '';
-    return worldCastIds.get(who.toLowerCase()) ?? slugifyName(who);
+    return worldCastIds.get(who.toLowerCase()) ?? findTempNpc(who, tempNpcs)?.id ?? slugifyName(who);
 }
 
 /**
@@ -829,7 +836,7 @@ function npcIdForName(name) {
  * @returns {BodyCycle|null}
  */
 function findCycleForPerson(scene, name) {
-    const id = npcIdForName(name);
+    const id = npcIdForName(name, scene.tempNpcs);
     if (!id) return null;
     return (scene.cycles || []).find(c => c.id === id) || null;
 }
@@ -1105,6 +1112,12 @@ function buildSceneBlock(scene) {
         if (status.length) {
             lines.push('Character status:');
             lines.push(...status);
+        }
+
+        // Only for whoever voices the NPCs: another member's card should not know
+        // what a stranger is secretly after.
+        if (!isGroup || speakerIsDirector || !director) {
+            lines.push(...tempNpcLines(present.filter(p => p.role !== 'user'), scene.tempNpcs, worldCastIds));
         }
     }
 
@@ -2444,13 +2457,14 @@ function splitDiceEntry(id) {
  * @returns {import('./scene-roster.js').RosterContext}
  */
 function getRosterContext() {
+    const temps = getSceneData().tempNpcs;
     // Group members play themselves. A solo Director card plays everyone, so
     // nobody has a card of their own; another solo card may voice several main
     // characters, which only the scan can tell.
     let ownCards = null;
     if (getContext().groupId) ownCards = getGroupMembers().map(c => String(c.name || ''));
     else if (isDirectorCharacter(getActiveCharacter())) ownCards = [];
-    return { npcs: worldCast.npcs, ids: worldCastIds, userName: name1, userAliases: worldCast.userAliases, ownCards };
+    return { npcs: worldCast.npcs, ids: worldCastIds, temps, userName: name1, userAliases: worldCast.userAliases, ownCards };
 }
 
 /**
@@ -3241,6 +3255,25 @@ const SCENE_WINDOW_HTML = `
                 <input id="wf_scene_present_name" class="text_pole" type="text" placeholder="Add someone to the scene…" />
                 <div id="wf_scene_present_add" class="menu_button" title="Add to scene"><i class="fa-solid fa-plus"></i></div>
             </div>
+            <details id="wf_temp_npcs" class="wf_temp_npcs">
+                <summary><span data-i18n="Temporary NPCs">Temporary NPCs</span> <small id="wf_temp_count"></small></summary>
+                <small class="notes" data-i18n="Supporting characters for this chat only. The model sees a profile only while that person is in the scene.">Supporting characters for this chat only. The model sees a profile only while that person is in the scene.</small>
+                <div id="wf_temp_list" class="wf_scene_list"></div>
+                <input id="wf_temp_name" class="text_pole" type="text" maxlength="${TEMP_NPC_LIMITS.name}" placeholder="Name" />
+                <input id="wf_temp_aliases" class="text_pole" type="text" placeholder="Other names, with commas (optional)" />
+                <input id="wf_temp_role" class="text_pole" type="text" maxlength="${TEMP_NPC_LIMITS.roleHint}" placeholder="Role, e.g. building inspector (optional)" />
+                <textarea id="wf_temp_personality" class="text_pole" rows="2" maxlength="${TEMP_NPC_LIMITS.personality}" placeholder="Personality"></textarea>
+                <textarea id="wf_temp_ideas" class="text_pole" rows="2" maxlength="${TEMP_NPC_LIMITS.ideas}" placeholder="Ideas: what they want or may do"></textarea>
+                <div class="wf_temp_actions">
+                    <div id="wf_temp_save" class="menu_button">Add to chat and scene</div>
+                    <div id="wf_temp_cancel" class="menu_button" style="display:none;" data-i18n="Cancel">Cancel</div>
+                </div>
+                <details>
+                    <summary data-i18n="Import">Import</summary>
+                    <textarea id="wf_temp_import" class="text_pole" rows="4" placeholder="JSON, or lines:&#10;Name: Marta Kowalski&#10;Role: building inspector&#10;Personality: …&#10;Ideas: …"></textarea>
+                    <div class="wf_temp_actions"><div id="wf_temp_import_run" class="menu_button" data-i18n="Import">Import</div></div>
+                </details>
+            </details>
         </div>
         <div id="wf_scene_pane_roster" class="wf_scene_pane">
             <small class="notes" data-i18n="NPCs available in this roleplay's active lorebooks. Click + to add one to the scene.">NPCs available in this roleplay's active lorebooks. Click + to add one to the scene.</small>
@@ -3328,7 +3361,7 @@ const SCENE_CSS = `
 }
 .wf_scene_tab:hover { opacity: 0.85; }
 .wf_scene_tab_active { opacity: 1; border-bottom-color: var(--SmartThemeQuoteColor, #6bb1ff); }
-.wf_scene_status { padding: 4px 12px 0; min-height: 0; font-size: 0.8em; opacity: 0.7; font-style: italic; }
+.wf_scene_status { flex: 0 0 auto; padding: 4px 12px 0; min-height: 0; font-size: 0.8em; opacity: 0.7; font-style: italic; }
 .wf_scene_status.wf_scene_error { color: var(--fullred, #e06666); font-style: normal; opacity: 1; }
 .wf_scene_body { flex: 1 1 auto; overflow-y: auto; overflow-x: hidden; padding: 12px; }
 .wf_scene_pane { display: none; flex-direction: column; gap: 8px; }
@@ -3387,6 +3420,17 @@ const SCENE_CSS = `
 .wf_scene_remove:hover { opacity: 1; color: var(--fullred, #e06666); }
 .wf_scene_add_row { display: flex; gap: 6px; align-items: center; }
 .wf_scene_add_row .text_pole { flex: 1 1 auto; min-width: 0; }
+.wf_scene_person_temp { border-style: dashed; }
+.wf_scene_temp_badge {
+    flex: 0 0 auto; font-size: 0.68em; text-transform: uppercase; letter-spacing: 0.04em;
+    padding: 1px 6px; border-radius: 10px; border: 1px dashed var(--SmartThemeQuoteColor, #6bb1ff); opacity: 0.85;
+}
+.wf_temp_npcs { border: 1px solid var(--SmartThemeBorderColor, #444); border-radius: 8px; padding: 8px 10px; }
+.wf_temp_npcs summary { cursor: pointer; user-select: none; }
+.wf_temp_npcs .wf_scene_list { margin: 6px 0; }
+.wf_temp_npcs .text_pole { width: 100%; box-sizing: border-box; }
+.wf_temp_actions { display: flex; gap: 6px; }
+.wf_temp_actions .menu_button { white-space: nowrap; }
 .wf_scene_roster_controls { display: flex; gap: 6px; align-items: center; }
 .wf_scene_roster_controls .text_pole { flex: 1 1 auto; min-width: 0; }
 .wf_scene_names_only { display: flex; align-items: center; gap: 6px; font-size: 0.82em; opacity: 0.85; cursor: pointer; }
@@ -3657,6 +3701,7 @@ function renderPresent() {
     const scene = getSceneData();
     const $list = $('#wf_scene_present_list');
     if (!$list.length) return;
+    renderTempNpcs();
     $list.empty();
 
     if (!scene.present.length) {
@@ -3678,14 +3723,16 @@ function renderPresent() {
             });
 
         // The cycle this card shows (set below). A rename can change which npc
-        // id, and so which cycle, the name resolves to: re-render only then, so
-        // a blur from the name field doesn't swallow a click elsewhere.
+        // id, and so which cycle or temporary NPC, the name resolves to: re-render
+        // only then, so a blur from the name field doesn't swallow a click elsewhere.
         let shownCycle = null;
+        const temp = person.role !== 'user' ? findTempNpc(person.name, scene.tempNpcs, worldCastIds) : null;
         const $name = $('<input class="text_pole" type="text">').val(person.name)
             .on('input', function () { person.name = $(this).val(); saveSceneData(); })
             .on('change', () => {
                 const now = person.role !== 'user' ? findCycleForPerson(scene, person.name) : null;
-                if (now !== shownCycle) renderPresent();
+                const nowTemp = person.role !== 'user' ? findTempNpc(person.name, scene.tempNpcs, worldCastIds) : null;
+                if (now !== shownCycle || nowTemp !== temp) renderPresent();
                 updateSceneExtensionPrompt();
             });
 
@@ -3693,6 +3740,10 @@ function renderPresent() {
             .on('click', () => { scene.present.splice(idx, 1); saveSceneData(); renderPresent(); });
 
         $head.append($role, $name, $remove);
+        if (temp) {
+            $card.addClass('wf_scene_person_temp');
+            $role.after($('<span class="wf_scene_temp_badge" title="Temporary NPC: exists in this chat only"></span>').text('temp'));
+        }
         $card.append($head);
 
         // Portrait + picture controls for AI characters & NPCs (not the user).
@@ -3802,6 +3853,143 @@ function renderPresent() {
 
         $list.append($card);
     });
+}
+
+// ----------------------------- temporary NPCs ------------------------------
+// Rules and storage format: temp-npcs.js.
+
+/** Fields of the add/edit form, by input id. */
+const TEMP_NPC_INPUTS = { name: '#wf_temp_name', roleHint: '#wf_temp_role', personality: '#wf_temp_personality', ideas: '#wf_temp_ideas', aliases: '#wf_temp_aliases' };
+
+/** Id of the temporary NPC the form edits, '' while it adds a new one. */
+let editedTempNpc = '';
+
+/** Put somebody in the scene, unless they are there already. */
+function addToScene(scene, npc) {
+    if (scene.present.some(p => p && findTempNpc(p.name, scene.tempNpcs, worldCastIds) === npc)) return;
+    scene.present.push({ name: npc.name, role: 'npc' });
+}
+
+/** Save and show a change to the temporary NPCs. */
+function onTempNpcsChanged() {
+    saveSceneData();
+    updateSceneExtensionPrompt();
+    if (sceneOpen) renderPresent();
+}
+
+/**
+ * Add temporary NPCs to the current chat, or change one.
+ * @param {object[]} items  Their fields.
+ * @param {{id?: string, enter?: boolean}} [options]  `id` = whom to change; `enter` = also put them in the scene.
+ * @returns {Promise<{saved: import('./temp-npcs.js').TempNpc[], problems: string[]}>}
+ */
+async function storeTempNpcs(items, { id = '', enter = false } = {}) {
+    const chatId = getCurrentChatId();
+    if (!chatId) return { saved: [], problems: ['Open a chat first.'] };
+    // Names are checked against the cast as it is now.
+    await refreshWorldCast();
+    if (getCurrentChatId() !== chatId) return { saved: [], problems: ['The chat changed; nothing was saved.'] };
+    const scene = getSceneData();
+    const { npcs, userName, userAliases, ownCards } = getRosterContext();
+    const soloCard = ownCards ? [] : [String(getActiveCharacter()?.name || '')];
+    const taken = { npcs, userNames: [userName, ...userAliases], cardNames: ownCards ?? soloCard };
+    const inScene = scene.present.filter(p => id && p && findTempNpc(p.name, scene.tempNpcs, worldCastIds)?.id === id);
+    const saved = [];
+    const problems = [];
+    for (const item of items) {
+        const { npc, error, notes } = saveTempNpc(scene.tempNpcs, item, taken, id);
+        problems.push(...(error ? [error] : notes));
+        if (!npc) continue;
+        saved.push(npc);
+        // A rename keeps their place in the scene and their portrait.
+        for (const person of inScene) {
+            const picture = getNpcPicture(person.name);
+            if (picture && !getNpcPicture(npc.name)) setNpcPicture(npc.name, picture);
+            person.name = npc.name;
+        }
+        if (enter) addToScene(scene, npc);
+    }
+    if (saved.length) onTempNpcsChanged();
+    return { saved, problems };
+}
+
+/** Fill the form to edit somebody, or empty it to add a new one. */
+function fillTempNpcForm(npc = null) {
+    editedTempNpc = npc?.id ?? '';
+    for (const [field, selector] of Object.entries(TEMP_NPC_INPUTS)) {
+        const value = npc?.[field] ?? '';
+        $(selector).val(Array.isArray(value) ? value.join(', ') : value);
+    }
+    $('#wf_temp_save').text(npc ? 'Save changes' : 'Add to chat and scene');
+    $('#wf_temp_cancel').toggle(!!npc);
+}
+
+async function onTempNpcSave() {
+    const fields = Object.fromEntries(Object.entries(TEMP_NPC_INPUTS).map(([field, selector]) => [field, $(selector).val()]));
+    const editing = !!editedTempNpc;
+    const { saved, problems } = await storeTempNpcs([fields], { id: editedTempNpc, enter: !editing });
+    if (saved.length) fillTempNpcForm();
+    const done = saved.length ? `${editing ? 'Saved' : 'Added'} "${saved[0].name}".` : '';
+    setSceneStatus([done, ...problems].filter(Boolean).join(' '), !saved.length);
+}
+
+async function onTempNpcImport() {
+    const { items, error } = parseTempNpcImport(String($('#wf_temp_import').val() || ''));
+    if (error) return setSceneStatus(error, true);
+    const { saved, problems } = await storeTempNpcs(items);
+    if (saved.length) $('#wf_temp_import').val('');
+    setSceneStatus([`Imported ${saved.length} of ${items.length}.`, ...problems].join(' '), !saved.length);
+}
+
+async function onTempNpcRemove(npc) {
+    const chatId = getCurrentChatId();
+    const { Popup, POPUP_RESULT } = getContext();
+    const answer = await Popup.show.confirm('Remove temporary NPC', 'Delete this profile from the chat? What NPC Memory remembers about them is kept.');
+    if (answer !== POPUP_RESULT.AFFIRMATIVE || getCurrentChatId() !== chatId) return;
+    const scene = getSceneData();
+    const isThem = p => p && findTempNpc(p.name, scene.tempNpcs, worldCastIds) === npc;
+    scene.present = scene.present.filter(p => !isThem(p));
+    scene.tempNpcs = scene.tempNpcs.filter(t => t !== npc);
+    if (editedTempNpc === npc.id) fillTempNpcForm();
+    onTempNpcsChanged();
+    setSceneStatus(`Removed "${npc.name}".`);
+}
+
+function renderTempNpcs() {
+    const $list = $('#wf_temp_list');
+    if (!$list.length) return;
+    const scene = getSceneData();
+    $('#wf_temp_count').text(scene.tempNpcs.length ? `${scene.tempNpcs.length}/${MAX_TEMP_NPCS}` : '');
+    $list.empty();
+    const here = new Set(scene.present.map(p => p && findTempNpc(p.name, scene.tempNpcs, worldCastIds)));
+    for (const npc of scene.tempNpcs) {
+        const about = [npc.roleHint, npc.personality, npc.ideas].filter(Boolean).join(' · ');
+        const inScene = here.has(npc);
+        const button = (action, icon, title, onClick) => $('<div class="menu_button menu_button_icon"></div>')
+            .addClass(`wf_temp_${action}`).attr('title', title).append($('<i class="fa-solid"></i>').addClass(icon)).on('click', onClick);
+        const $add = button('enter', 'fa-user-plus', inScene ? 'Already in scene' : 'Add to scene', () => {
+            addToScene(getSceneData(), npc);
+            onTempNpcsChanged();
+        }).toggleClass('wf_scene_npc_in', inScene);
+        const $edit = button('edit', 'fa-pencil', 'Edit', () => {
+            fillTempNpcForm(npc);
+            $('#wf_temp_name').trigger('focus');
+        });
+        const $remove = button('remove', 'fa-trash-can', 'Remove temporary NPC', () => onTempNpcRemove(npc));
+        const $title = $('<div class="wf_scene_npc_title"></div>').attr('title', about).append($('<b></b>').text(npc.name));
+        if (npc.roleHint) $title.append($('<span class="wf_scene_npc_book"></span>').text(` · ${npc.roleHint}`));
+        $('<div class="wf_scene_npc"></div>').append($('<div class="wf_scene_npc_head"></div>').append($title, $add, $edit, $remove)).appendTo($list);
+    }
+}
+
+/** `/temp-npc`: add a temporary NPC, or change the given fields of a saved one. */
+async function onTempNpcCommand(args) {
+    const given = { name: args.name, roleHint: args.role, personality: args.personality, ideas: args.ideas, aliases: args.aliases };
+    const fields = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined));
+    const existing = getCurrentChatId() ? getSceneData().tempNpcs.find(t => npcKey(t.name) === npcKey(fields.name)) : null;
+    const { saved, problems } = await storeTempNpcs([{ ...existing, ...fields }], { id: existing?.id, enter: args.scene === undefined ? !existing : String(args.scene) !== 'false' });
+    if (problems.length) toastr?.warning(problems.join(' '), 'Temporary NPC');
+    return saved[0]?.name ?? '';
 }
 
 // The NPC Roster reads the roleplay's active lorebooks (character book, chat
@@ -4319,6 +4507,10 @@ function initSceneTrackerUI() {
         $('#wf_scene_present_add').on('click', addPresent);
         $('#wf_scene_present_name').on('keydown', (e) => { if (e.key === 'Enter') addPresent(); });
 
+        $('#wf_temp_save').on('click', onTempNpcSave);
+        $('#wf_temp_cancel').on('click', () => fillTempNpcForm());
+        $('#wf_temp_import_run').on('click', onTempNpcImport);
+
         $('#wf_scene_roster_reload').on('click', () => { rosterLoaded = false; loadRoster(); });
         $('#wf_scene_roster_book').on('change', renderRoster);
         $('#wf_scene_roster_search').on('input', renderRoster);
@@ -4353,6 +4545,7 @@ function initSceneTrackerUI() {
             diceRoster = [];
             diceSelectedCast.clear();
             diceMergeSelection.clear();
+            fillTempNpcForm();
             if (sceneOpen) {
                 renderScene();
                 if ($('.wf_scene_tab[data-tab="roster"]').hasClass('wf_scene_tab_active')) loadRoster();
@@ -4370,7 +4563,22 @@ function initSceneTrackerUI() {
     try {
         const ctx = getContext();
         if (ctx?.SlashCommandParser && ctx?.SlashCommand) {
-            const { SlashCommandParser, SlashCommand } = ctx;
+            const { SlashCommandParser, SlashCommand, SlashCommandNamedArgument, ARGUMENT_TYPE } = ctx;
+            const argument = (name, description, more = {}) => SlashCommandNamedArgument.fromProps({ name, description, typeList: [ARGUMENT_TYPE.STRING], ...more });
+            SlashCommandParser.addCommandObject(SlashCommand.fromProps({
+                name: 'temp-npc',
+                callback: onTempNpcCommand,
+                returns: 'the name of the NPC, or nothing when it was not saved',
+                namedArgumentList: [
+                    argument('name', 'their name', { isRequired: true }),
+                    argument('role', 'what they are, e.g. "building inspector"'),
+                    argument('personality', 'how they are'),
+                    argument('ideas', 'what they want or may do'),
+                    argument('aliases', 'other names, separated by commas'),
+                    argument('scene', 'whether to put them in the scene; by default only when they are new', { typeList: [ARGUMENT_TYPE.BOOLEAN] }),
+                ],
+                helpString: 'Adds a temporary NPC to this chat, or changes the given fields of a saved one. Example: <pre><code>/temp-npc name="Marta Kowalski" role="building inspector" personality="blunt, superstitious" ideas="wants to see the boiler"</code></pre>',
+            }));
             SlashCommandParser.addCommandObject(SlashCommand.fromProps({
                 name: 'scene',
                 callback: () => { toggleSceneWindow(); return ''; },

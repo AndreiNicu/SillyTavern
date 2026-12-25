@@ -1,0 +1,220 @@
+/**
+ * Temporary NPCs: supporting characters the user adds to one chat, with a short
+ * profile instead of a lorebook entry. Stored in the scene record as `tempNpcs`,
+ * apart from `present`, so they can leave the scene and come back.
+ * npc-memory reads the same list (its `temp-npcs.js`); keep the name rules in step.
+ * Pure (no SillyTavern imports) so it stays unit-testable.
+ */
+
+import { slugify } from '../npc-memory/ids.js';
+
+/** Longest text per field, so a profile stays lighter than a lorebook entry. */
+export const TEMP_NPC_LIMITS = { name: 60, roleHint: 60, personality: 180, ideas: 220 };
+export const MAX_TEMP_NPCS = 24;
+const MAX_ALIASES = 6;
+/** Names that mean the player, or nobody in particular. */
+const GENERIC_NAMES = ['user', 'you', 'char', '{{user}}', '{{char}}'];
+
+/**
+ * @typedef {object} TempNpc
+ * @property {string} id  Assigned once and kept when the name changes: memories are stored under it.
+ * @property {string} name
+ * @property {string[]} aliases
+ * @property {string} roleHint
+ * @property {string} personality
+ * @property {string} ideas
+ */
+/**
+ * @typedef {object} TakenNames  Names a temporary NPC cannot have.
+ * @property {{id: string, displayName: string, aliases: string[]}[]} npcs  The world's cast.
+ * @property {(string|undefined)[]} userNames
+ * @property {string[]} cardNames  Characters with a card of their own in this chat.
+ */
+
+const oneLine = value => String(value ?? '').replace(/\s+/g, ' ').trim();
+const nameKey = name => oneLine(name).toLowerCase();
+
+/**
+ * Profile text as it may enter the prompt. Imported text can come from anywhere,
+ * so tags (it sits inside `<scene_state>`) and macros other than the names go.
+ */
+function cleanText(value, max) {
+    return oneLine(value)
+        .replace(/[<>]/g, '')
+        .replace(/\{\{(user|char)\}\}|\{+/gi, (_, name) => (name ? `{{${name}}}` : '{'))
+        .slice(0, max)
+        .trim();
+}
+
+/** An array, or text with commas. */
+const aliasList = value => (Array.isArray(value) ? value : String(value ?? '').split(','));
+
+/** The user-written fields of a temporary NPC, cleaned and shortened. */
+function cleanFields(raw) {
+    const fields = {
+        name: cleanText(raw?.name, TEMP_NPC_LIMITS.name),
+        roleHint: cleanText(raw?.roleHint, TEMP_NPC_LIMITS.roleHint),
+        personality: cleanText(raw?.personality, TEMP_NPC_LIMITS.personality),
+        ideas: cleanText(raw?.ideas, TEMP_NPC_LIMITS.ideas),
+    };
+    const seen = new Set(['', nameKey(fields.name)]);
+    const aliases = aliasList(raw?.aliases).map(a => cleanText(a, TEMP_NPC_LIMITS.name))
+        .filter(a => !seen.has(nameKey(a)) && seen.add(nameKey(a)))
+        .slice(0, MAX_ALIASES);
+    return { ...fields, aliases };
+}
+
+/**
+ * A new id: the name's slug, as for the world's cast. A name without one (not in
+ * Latin letters), or whose slug is in use, gets a hash. It depends on the name
+ * only, so removing somebody and adding them again finds their memories, and
+ * nobody else inherits them.
+ */
+function newId(name, list) {
+    const slug = slugify(name);
+    if (slug && !list.some(t => t.id === slug)) return slug;
+    let hash = 0;
+    for (const c of nameKey(name)) hash = (Math.imul(hash, 31) + (c.codePointAt(0) ?? 0)) >>> 0;
+    return `temp_${hash.toString(36)}`;
+}
+
+/**
+ * Repair the stored list in place, keeping the objects the UI refers to.
+ * @param {any[]} list
+ */
+export function normalizeTempNpcs(list) {
+    for (let i = 0; i < list.length; i++) {
+        const npc = list[i];
+        const fields = npc && typeof npc === 'object' ? cleanFields(npc) : null;
+        const before = list.slice(0, i);
+        const id = fields?.name ? slugify(npc.id) || newId(fields.name, before) : '';
+        if (!fields || !id || i >= MAX_TEMP_NPCS || before.some(t => t.id === id)) { list.splice(i--, 1); continue; }
+        Object.assign(npc, fields, { id });
+    }
+}
+
+/**
+ * The temporary NPC a name stands for, or null. A name the world's cast uses is
+ * theirs, and an alias several temporary NPCs share identifies nobody.
+ * @param {string} name
+ * @param {TempNpc[]} [list]
+ * @param {Map<string, string>} [castIds]  From `buildCastIds`.
+ * @returns {TempNpc|null}
+ */
+export function findTempNpc(name, list = [], castIds = new Map()) {
+    const key = nameKey(name);
+    if (!key || castIds.has(key)) return null;
+    const named = list.find(t => nameKey(t.name) === key);
+    if (named) return named;
+    const matches = list.filter(t => t.aliases.some(a => nameKey(a) === key));
+    return matches.length === 1 ? matches[0] : null;
+}
+
+/** Why a name cannot be used, or ''. */
+function nameProblem(name, taken) {
+    const key = nameKey(name);
+    if (GENERIC_NAMES.includes(key)) return `"${name}" could mean anybody.`;
+    if (taken.userNames.some(n => nameKey(n) === key)) return `"${name}" is a name of the player.`;
+    if (taken.cardNames.some(n => nameKey(n) === key)) return `"${name}" has a character card in this chat.`;
+    const owner = taken.npcs.find(r => [r.displayName, ...r.aliases].some(n => nameKey(n) === key));
+    return owner ? `"${name}" is a name of ${owner.displayName}, who belongs to this world.` : '';
+}
+
+/**
+ * Add a temporary NPC to the list, or change the one with the given id.
+ * @param {TempNpc[]} list  Mutated in place.
+ * @param {any} raw  The fields as typed or imported.
+ * @param {TakenNames} taken
+ * @param {string} [id]  Whom to change; '' adds somebody new.
+ * @returns {{npc?: TempNpc, error?: string, notes: string[]}}
+ */
+export function saveTempNpc(list, raw, taken, id = '') {
+    const fields = cleanFields(raw);
+    const existing = id ? list.find(t => t.id === id) : undefined;
+    const fail = error => ({ error, notes: [] });
+    if (!/[\p{L}\p{N}]/u.test(fields.name)) return fail('Give the NPC a name.');
+    if (id && !existing) return fail('This temporary NPC no longer exists.');
+    if (!existing && list.length >= MAX_TEMP_NPCS) return fail(`A chat can have ${MAX_TEMP_NPCS} temporary NPCs. Remove one first.`);
+    const problem = nameProblem(fields.name, taken);
+    if (problem) return fail(problem);
+    if (list.some(t => t !== existing && nameKey(t.name) === nameKey(fields.name))) return fail(`"${fields.name}" is already saved.`);
+    const newcomer = existing ? '' : newId(fields.name, list);
+    // "Mr Black" next to the cast's "Mr. Black": memory could not tell them apart.
+    const twin = taken.npcs.find(r => r.id === newcomer);
+    if (twin) return fail(`"${fields.name}" is too close to ${twin.displayName}, who belongs to this world.`);
+
+    const notes = [];
+    if (Object.entries(TEMP_NPC_LIMITS).some(([key, max]) => oneLine(raw?.[key]).length > max)) notes.push('Long text was shortened.');
+    const refused = fields.aliases.filter(a => nameProblem(a, taken));
+    if (refused.length) notes.push(`Left out, already taken: ${refused.join(', ')}.`);
+    fields.aliases = fields.aliases.filter(a => !refused.includes(a));
+
+    const npc = Object.assign(existing ?? { id: newcomer }, fields);
+    if (!existing) list.push(npc);
+    return { npc, notes };
+}
+
+/** Field names an import may use. */
+const IMPORT_KEYS = {
+    name: 'name', role: 'roleHint', rolehint: 'roleHint', personality: 'personality',
+    ideas: 'ideas', idea: 'ideas', goals: 'ideas', aliases: 'aliases', alias: 'aliases',
+};
+
+/**
+ * Read pasted NPCs: a JSON object or array, or lines such as "Name: Marta", where
+ * each "Name:" starts another person.
+ * @param {string} text
+ * @returns {{items: object[], error?: string}}
+ */
+export function parseTempNpcImport(text) {
+    const source = String(text ?? '').trim().replace(/^```\w*\s*|\s*```$/g, '');
+    const renamed = raw => Object.fromEntries(Object.entries(raw)
+        .filter(([key]) => Object.hasOwn(IMPORT_KEYS, key.toLowerCase()))
+        .map(([key, value]) => {
+            const field = IMPORT_KEYS[key.toLowerCase()];
+            return [field, Array.isArray(value) && field !== 'aliases' ? value.join('; ') : value];
+        }));
+
+    /** @type {any[]} */
+    let items = [];
+    if (/^[[{]/.test(source)) {
+        try {
+            const data = JSON.parse(source);
+            const list = Array.isArray(data) ? data : Array.isArray(data.tempNpcs) ? data.tempNpcs : [data];
+            items = list.filter(raw => raw && typeof raw === 'object').map(renamed);
+        } catch {
+            return { items: [], error: 'This is not valid JSON.' };
+        }
+    } else {
+        let field = '';
+        for (const line of source.split(/\r?\n/)) {
+            const [, key, value] = line.match(/^[\s*-]*(\w+)[\s*]*:[\s*]*(.*)$/) ?? [];
+            if (key && Object.hasOwn(IMPORT_KEYS, key.toLowerCase())) {
+                field = IMPORT_KEYS[key.toLowerCase()];
+                if (field === 'name') items.push({});
+                if (items.length) items.at(-1)[field] = value;
+            } else if (field && items.length && line.trim()) {
+                items.at(-1)[field] += ` ${line.trim()}`;
+            }
+        }
+    }
+    items = items.filter(item => oneLine(item.name));
+    return items.length ? { items } : { items, error: 'No NPC found. Each one needs at least a name.' };
+}
+
+/**
+ * Prompt lines with the profiles of the temporary NPCs among the given people.
+ * @param {{name: string}[]} people  Who is in the scene.
+ * @param {TempNpc[]} list
+ * @param {Map<string, string>} [castIds]
+ * @returns {string[]} empty when nobody has a profile.
+ */
+export function tempNpcLines(people, list, castIds) {
+    const here = new Set(people.map(p => findTempNpc(p.name, list, castIds)).filter(Boolean));
+    const lines = [];
+    for (const npc of here) {
+        const about = [npc.personality && `Personality: ${npc.personality}`, npc.ideas && `Ideas: ${npc.ideas}`].filter(Boolean).join('; ');
+        if (about || npc.roleHint) lines.push(`- ${npc.name}${npc.roleHint ? ` (${npc.roleHint})` : ''}${about ? `: ${about}` : ''}`);
+    }
+    return lines.length ? ['Supporting characters (minor roles, lighter than the main cast):', ...lines] : [];
+}

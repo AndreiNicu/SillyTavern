@@ -140,14 +140,12 @@ async function onWorldInfoActivated(activatedEntries) {
     const sceneIds = settings().sceneGating ? rosterIds : null;
     const useScene = !!(sceneIds && sceneIds.size > 0);
 
-    // Candidates = activated (mentioned/relevant) NPCs, plus any in-scene NPCs
-    // whose keywords didn't fire this turn so their "now" still injects. Temporary
-    // NPCs have no lorebook entry to activate, so the roster always counts for them.
-    const candidates = presence.npcIds.slice();
-    for (const id of rosterIds ?? []) {
-        const npc = index.byId.get(id);
-        if (npc && (useScene || npc.temporary) && !candidates.includes(id)) candidates.push(id);
-    }
+    // Candidates = in-scene NPCs, also when their keywords didn't fire this turn,
+    // then the activated (mentioned/relevant) ones. In this order, so `maxNpcs`
+    // cuts those who are only mentioned. Temporary NPCs have no lorebook entry to
+    // activate, so the roster always counts for them.
+    const inScene = [...(rosterIds ?? [])].filter(id => index.byId.has(id) && (useScene || index.byId.get(id).temporary));
+    const candidates = [...new Set([...inScene, ...presence.npcIds])];
 
     let injected = '';
     if (candidates.length > 0) {

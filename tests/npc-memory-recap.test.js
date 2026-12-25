@@ -27,6 +27,12 @@ describe('extendRecap', () => {
         expect(prompts[0]).toContain('Day 2.');
         expect(prompts[0]).not.toContain('Day 1.');
     });
+    test('asks for a part that leaves room for others in a small budget', async () => {
+        const { ask, prompts } = model();
+        await extendRecap(ask, [], ['y'.repeat(30000)], 512);
+        await extendRecap(ask, [], ['y'.repeat(30000)], 1536);
+        expect(prompts.map(p => p.match(/at most (\d+) words/)[1])).toEqual(['114', '300']);
+    });
     test('reads a long chat in several requests', async () => {
         const { ask, prompts } = model();
         const line = 'y'.repeat(MAX_CHUNK_LEN - 10);

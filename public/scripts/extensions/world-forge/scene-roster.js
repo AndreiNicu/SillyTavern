@@ -172,10 +172,17 @@ const TIME_SKIP = new RegExp(`\\b${AMOUNT} (?:later|after|pass|go by|went by|(?:
 /** "The next week was quiet", not "my exam is next week" or "sometime in the next month". */
 const NEXT_UNIT = /(?<!\b(?:in|within|for) )\bthe (?:next|following) (week|month|year)\b/g;
 /** People talk about other days far more often than they skip to them. */
-const SPEECH = /"[^"\n]*"|“[^”\n]*”|«[^»\n]*»/g;
+const SPEECH = /"[^"\n]*"|“[^”\n]*”|«[^»\n]*»|(?<=^|[\s(*])['‘](?=\S)[^\n]*?[,.!?…—-]['’](?=[\s*)]|$)/gm;
 const OVERNIGHT = /\b(?:next|following) (?:day|morning|afternoon|evening|night)\b/g;
 /** A night that passed without one of the phrases above. Falling asleep is left out: the waking that follows would count again. */
-const NEW_DAY = /\b(?:woke|(?<!\b(?:the|a|his|her|its|their) )wakes?|awoke|awakens?|awakened|overnight(?! (?:bag|case|shift|train|bus|flight|guest))|dawn|daybreak|sunrise|first light|(?:a|the) new day|by morning|morning (?:comes|came|arrives|arrived|breaks|broke)|the night (?:passes|passed)|skip (?:ahead |forward )?to (?:tomorrow|morning))\b/;
+const NEW_DAY = /\b(?:woke|(?<!\b(?:the|a|his|her|its|their) )wakes?|awoke|awakens?|awakened|(?<!\bhad\b[^.!?]{0,40})overnight(?! (?:bag|case|shift|train|bus|flight|guest))|dawn|daybreak|sunrise|first light|(?:a|the) new day|by morning|(?<!\b(?:can|could|will|would|must|should|to|wait|waits)\b[^.!?]{0,40})until morning|slept (?:until|till|through)|morning (?:comes|came|arrives|arrived|breaks|broke)|the night (?:passes|passed)|skip (?:ahead |forward )?to (?:tomorrow|morning))\b/;
+
+const WEEKDAY = '(sunday|monday|tuesday|wednesday|thursday|friday|saturday)';
+const WEEKDAYS = WEEKDAY.slice(1, -1).split('|');
+/** "Sunday came in quiet": the story enters that day. */
+const DAY_ARRIVES = new RegExp(`\\b${WEEKDAY}(?: (?:morning|afternoon|evening|night))? (?:arrive[sd]|comes|came|dawn(?:s|ed)|begins|began|breaks|broke|starts|started|opens|opened)\\b`, 'g');
+/** "By six-thirty Thursday morning": which day it is, unless the text is planning or remembering. */
+const DAY_NAMED = new RegExp(`(?<!\\b(?:for|until|till|before|since|next|last|this|that|every|each|had)\\b[^.!?]{0,20})\\b${WEEKDAY} (?:morning|afternoon|evening|night)\\b`, 'g');
 
 /** "Dawn" as somebody's name: speaking, or capitalized inside a sentence. */
 const DAWN_SPEAKS = /^Dawn\b[^:.\n]{0,30}:/m;
@@ -201,28 +208,51 @@ function hoursOf(time) {
 }
 
 /**
- * Whether the clock went back, as it does overnight. Two hours of slack, since
- * the side LLM rewords times; also from the small hours to the morning, so that
- * 3:30 to 4:15 AM stays the same night.
+ * Whether the clock went back, as it does overnight: from the afternoon or later
+ * to a morning. Two hours of slack, since the side LLM rewords times, and some
+ * from the small hours on, so that 3:30 to 4:15 AM stays the same night.
  */
 function clockWentBack(before, after) {
     const [from, to] = [hoursOf(before), hoursOf(after)];
-    return !!from && !!to && from[0] - to[1] >= 2 && to[1] + 24 - from[0] >= 2;
+    return !!from && !!to && from[0] >= 13 && to[0] < 12 && from[0] - to[1] >= 2 && to[0] + 24 - from[0] >= 1.5;
+}
+
+/**
+ * How many days ahead of the scene the last weekday matching `pattern` is, 0 to 6.
+ * Null when there is none or the scene's own weekday isn't known.
+ */
+function daysAhead(text, pattern, weekday) {
+    const named = [...text.matchAll(pattern)].pop();
+    return named && weekday >= 0 ? (WEEKDAYS.indexOf(named[1]) - weekday + 7) % 7 : null;
+}
+
+/**
+ * Whether the narration names a later weekday. Up to three days ahead, since the
+ * counter may have missed one; further is more likely a day gone by.
+ * @returns {boolean|null} null when it says that the scene's day only begins now,
+ *   so that day is counted already.
+ */
+function weekdayMoved(text, weekday) {
+    const arrived = daysAhead(text, DAY_ARRIVES, weekday);
+    if (arrived === 0) return null;
+    if (arrived === null && text.search(DAY_ARRIVES) >= 0) return true;
+    return [arrived, daysAhead(text, DAY_NAMED, weekday)].some(n => n >= 1 && n <= 3);
 }
 
 /**
  * How many days to add for a scan. Small side LLMs report a day on an ordinary
  * afternoon and several on a morning walk, so the claim needs support: a skip of
- * that length in the narration, or for a single day someone waking up or the
- * scene's clock going back. The phrases are English; the clock works for any
+ * that length in the narration, or for a single day someone waking up, a later
+ * weekday or the scene's clock going back. The phrases are English; the clock works for any
  * language the side LLM reports in English times.
  * @param {any} claimed  The side LLM's `dayAdvance`.
  * @param {string} newText  The messages no earlier scan has read.
- * @param {string} [timeBefore]  The scene's time before this scan.
+ * @param {string} [timeBefore]  The scene's time before this scan, '' when it belongs to another day.
  * @param {string} [timeAfter]  The time this scan reports.
+ * @param {number} [weekday]  The scene's weekday before this scan (0 = Sunday), -1 when unknown.
  * @returns {number}
  */
-export function plausibleDayAdvance(claimed, newText, timeBefore = '', timeAfter = '') {
+export function plausibleDayAdvance(claimed, newText, timeBefore = '', timeAfter = '', weekday = -1) {
     const days = Math.round(Number(claimed));
     if (!Number.isFinite(days) || days <= 0 || !String(newText ?? '').trim()) return 0;
     let narration = String(newText).replace(SPEECH, '"');
@@ -234,7 +264,10 @@ export function plausibleDayAdvance(claimed, newText, timeBefore = '', timeAfter
         const amount = n1 ?? n2;
         stated += (NUMBER_WORDS[amount] ?? Number(amount)) * UNIT_DAYS[unit1 ?? unit2];
     }
-    if (!stated && (NEW_DAY.test(text) || clockWentBack(timeBefore, timeAfter))) stated = 1;
+    if (!stated) {
+        const moved = weekdayMoved(text, weekday);
+        if (moved || (moved !== null && (NEW_DAY.test(text) || clockWentBack(timeBefore, timeAfter)))) stated = 1;
+    }
     return Math.min(days, stated);
 }
 
@@ -242,10 +275,10 @@ export function plausibleDayAdvance(claimed, newText, timeBefore = '', timeAfter
  * Update a scene's scan position after scanned messages were deleted or swiped.
  *
  * When the last scan read one of them, the days it added may have come from
- * there: they are taken back (unless the user changed the day since) and the
- * next scan reads that stretch again. Older ones were settled by earlier scans;
+ * there: they are taken back, and the time with them (unless the user changed
+ * the day since), and the next scan reads that stretch again. Older ones were settled by earlier scans;
  * deleting those only moves the position along.
- * @param {{day: number, scannedTo: number, lastScan: {from: number, day: number, added: number}|null}} scene  Mutated in place.
+ * @param {{day: number, time?: string, timeDay?: number, scannedTo: number, lastScan: {from: number, day: number, added: number, time?: string, before?: {time: string, timeDay: number}}|null}} scene  Mutated in place.
  * @param {number[]} indexes  Where the messages were in the chat.
  * @param {boolean} deleted  Whether they are gone, rather than replaced.
  * @returns {boolean} whether anything changed.
@@ -258,7 +291,11 @@ export function forgetScanned(scene, indexes, deleted) {
     const reread = !!last && count > before(last.from);
     if (!reread && !deleted) return false;
     if (reread) {
-        if (scene.day === last.day) scene.day -= last.added;
+        if (scene.day === last.day) {
+            scene.day -= last.added;
+            // Otherwise the clock would no longer show the night on the next reading.
+            if (last.before && scene.time === last.time) Object.assign(scene, last.before);
+        }
         scene.scannedTo = last.from;
         scene.lastScan = null;
     }

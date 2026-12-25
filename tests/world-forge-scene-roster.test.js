@@ -214,6 +214,17 @@ describe('forgetScanned', () => {
             expect(after(indexes, deleted)).toEqual([false, 4, 10, 8]);
         }
     });
+    test('the time goes back with the day, unless the user changed either', () => {
+        const before = { time: 'night', timeDay: 1 };
+        const back = overrides => {
+            const scene = { day: 2, time: 'morning', timeDay: 2, scannedTo: 10, lastScan: { from: 8, day: 2, added: 1, time: 'morning', before }, ...overrides };
+            forgetScanned(scene, [9], false);
+            return [scene.day, scene.time, scene.timeDay];
+        };
+        expect(back()).toEqual([1, 'night', 1]);
+        expect(back({ time: 'noon' })).toEqual([1, 'noon', 2]);
+        expect(back({ day: 5 })).toEqual([5, 'morning', 2]);
+    });
     test('a day the user set stays', () => {
         expect(after([9], true, { day: 20 })).toEqual([true, 20, 8, undefined]);
     });
@@ -253,19 +264,44 @@ test('plausibleDayAdvance needs a skip of that length in the new text', () => {
         [1, 'She drops her overnight bag by the door.', 0],
         [1, 'Dawn: She smiles and sits down.', 0],
         [1, 'He waves at Dawn. Dawn waves back.', 0],
+        [1, 'She touched the spot where it had softened overnight.', 0],
+        [1, 'It rained overnight.', 1],
+        [1, 'The pie cooled on the counter until morning.', 1],
+        [1, 'That would have to wait until morning.', 0],
+        [1, 'She slept until ten.', 1],
+        [1, '\'I woke at six,\' she says. It\'s warm.', 0],
+        [1, 'It\'s late. She wakes up, and it\'s bright.', 1],
+        [1, 'Sunday came in quiet.', 1],
+        [1, 'He thinks about Sunday morning.', 0],
     ]) expect([claimed, text, plausibleDayAdvance(claimed, text)]).toEqual([claimed, text, expected]);
 });
 
 test('plausibleDayAdvance takes a clock that went back as a night', () => {
     const days = (before, after, claimed = 1) => plausibleDayAdvance(claimed, 'Anna pours coffee.', before, after);
     for (const [before, after] of [
-        ['night', 'morning'], ['11:30 PM', '8:00 AM'], ['evening', '7 a.m.'], ['1:00 AM', 'morning'], ['22:15', '06:40'], ['12:00 midnight', '8:00 AM'], ['afternoon', 'early morning'],
+        ['night', 'morning'], ['11:30 PM', '8:00 AM'], ['evening', '7 a.m.'], ['1:00 AM', 'morning'], ['22:15', '06:40'], ['12:00 midnight', '8:00 AM'], ['afternoon', 'early morning'], ['3:30 AM', 'morning'],
     ]) expect([before, after, days(before, after)]).toEqual([before, after, 1]);
     for (const [before, after] of [
-        ['morning', 'afternoon'], ['10:00 AM', 'morning'], ['4:15 PM', '4:00 PM'], ['night', '1:00 AM'], ['3:30 AM', '4:15 AM'], ['11:00 PM', '12:00 midnight'], ['evening', 'midnight'], ['', 'morning'], ['night', ''], ['Friday', 'morning'],
+        ['morning', 'afternoon'], ['10:00 AM', 'morning'], ['4:15 PM', '4:00 PM'], ['night', '1:00 AM'], ['3:30 AM', '4:15 AM'], ['11:00 PM', '12:00 midnight'], ['evening', 'midnight'], ['', 'morning'], ['night', ''], ['Friday', 'morning'], ['noon', '10:00 AM'], ['4:00 PM', '1:00 PM'], ['3:30 AM', 'dawn'],
     ]) expect([before, after, days(before, after)]).toEqual([before, after, 0]);
     expect(days('night', 'morning', 0)).toBe(0);
     expect(days('night', 'morning', 5)).toBe(1);
+});
+
+test('plausibleDayAdvance compares weekdays with the day of the scene', () => {
+    const THURSDAY = 4;
+    for (const [text, expected] of [
+        ['Friday arrived grey. It was 6:04 in the morning.', 1],
+        ['By six-thirty Friday morning the kitchen was warm.', 1],
+        ['Saturday came. Nobody had counted Friday.', 1],
+        // Thursday is the day the scene is on: it was counted already.
+        ['Thursday arrived grey. Anna woke early.', 0],
+        ['By six-thirty Thursday morning the kitchen was warm.', 0],
+        ['It was still Wednesday evening in her head.', 0],
+        ['The party is set for Friday evening.', 0],
+        ['Thursday came, and three days later so did Sunday.', 3],
+    ]) expect([text, plausibleDayAdvance(expected || 1, text, 'morning', 'morning', THURSDAY)]).toEqual([text, expected]);
+    expect(plausibleDayAdvance(0, 'Friday arrived grey.', '', '', THURSDAY)).toBe(0);
 });
 
 test('isReply keeps counting replies that chat compression hid', () => {

@@ -118,18 +118,13 @@ export function uniqueLines(lines) {
 
 /**
  * Parse an LLM list response into clean fact lines, without repeats, runaway
- * lines and a last line that was cut off. When a line comes up three times the
- * model was looping, so nothing from its first repeat on counts.
+ * lines and a last line that was cut off. What a looping model adds after the
+ * loop is kept: it is often the rest of the list.
  * @param {string} text
  * @returns {string[]}
  */
 export function parseFacts(text) {
     let lines = parseLines(text);
-    const keys = lines.map(lineKey);
-    const counts = new Map();
-    for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
-    const loop = keys.findIndex((key, i) => counts.get(key) >= 3 && keys.indexOf(key) < i);
-    if (loop >= 0) lines = lines.slice(0, loop);
     // Only when the others are full sentences; some models never write the full stop.
     const cutOff = lines.length > 1 && !endsCleanly(lines.at(-1)) && lines.slice(0, -1).every(endsCleanly);
     if (cutOff) lines = lines.slice(0, -1);

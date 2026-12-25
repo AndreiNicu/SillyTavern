@@ -74,9 +74,11 @@ test('cutToSentence drops only an unfinished ending', () => {
     ]) expect(cutToSentence(text)).toBe(expected);
 });
 
-test('parseFacts cuts at the line that loops, not at an earlier line said twice', () => {
+test('parseFacts keeps the facts around a loop', () => {
     expect(parseFacts('Anna kept the key.\nTom lied.\nAnna kept the key.\nBram left town.\nHe smiled.\nHe smiled.\nHe smiled.'))
         .toEqual(['Anna kept the key.', 'Tom lied.', 'Bram left town.', 'He smiled.']);
+    expect(parseFacts('Anna kept the key.\nHe smiled.\nHe smiled.\nHe smiled.\nBram left town.'))
+        .toEqual(['Anna kept the key.', 'He smiled.', 'Bram left town.']);
 });
 
 test('a finished last line that starts like an earlier one is kept', () => {

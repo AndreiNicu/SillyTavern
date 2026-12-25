@@ -644,6 +644,8 @@ function getSceneData() {
     }
     if (typeof s.location !== 'string') s.location = '';
     if (typeof s.time !== 'string') s.time = '';
+    // The day `time` was set on. A scene from before this was kept has none.
+    if (!Number.isFinite(s.timeDay)) s.timeDay = Number(s.day) || 0;
     if (typeof s.day !== 'number' || !Number.isFinite(s.day)) s.day = 0;
     s.day = Math.max(0, Math.round(s.day));
     if (typeof s.dayLimit !== 'number' || !Number.isFinite(s.dayLimit)) s.dayLimit = 0;
@@ -2496,10 +2498,9 @@ async function refreshSceneFromChat() {
     if (typeof parsed.location === 'string' && parsed.location.trim()) {
         scene.location = parsed.location.trim();
     }
-    const timeBefore = scene.time;
-    if (typeof parsed.time === 'string' && parsed.time.trim()) {
-        scene.time = parsed.time.trim();
-    }
+    const before = { time: scene.time, timeDay: scene.timeDay };
+    const timed = typeof parsed.time === 'string' && !!parsed.time.trim();
+    if (timed) scene.time = parsed.time.trim();
     // The anchored calendar derives the month from the day counter, so a scanned
     // month label only applies in free-form (no-calendar) mode.
     if (!calendarActive(scene) && typeof parsed.month === 'string' && parsed.month.trim()) {
@@ -2507,12 +2508,18 @@ async function refreshSceneFromChat() {
     }
     // Day only auto-advances once the user has opted in by setting a day (>= 1),
     // and only on explicit in-text time skips — never reset or started from a scan.
-    const added = scene.day >= 1 ? plausibleDayAdvance(parsed.dayAdvance, newText, timeBefore, parsed.time) : 0;
+    // A time left over from a day the user has changed since says nothing about a night.
+    const timeBefore = before.timeDay === scene.day ? before.time : '';
+    const weekday = WEEKDAYS.indexOf(weekdayForDay(scene));
+    // Whoever wakes up in the opening message does so on the first day.
+    const dayText = scannedFrom > 0 ? newText : buildRecentTranscript(1);
+    const added = scene.day >= 1 ? plausibleDayAdvance(parsed.dayAdvance, dayText, timeBefore, parsed.time, weekday) : 0;
     scene.day += added;
+    if (timed) scene.timeDay = scene.day;
     scene.scannedTo = scannedTo;
     scannedMessages = chat.slice(0, scannedTo);
     // A re-scan with nothing new must not hide what the scan before it added.
-    if (newText) scene.lastScan = { from: scannedFrom, day: scene.day, added };
+    if (newText) scene.lastScan = { from: scannedFrom, day: scene.day, added, time: scene.time, before };
 
     const { removed, renamed } = applyScanToRoster(scene, parsed, roster, {
         transcript,
@@ -4169,13 +4176,17 @@ function initSceneTrackerUI() {
             saveSceneData();
         });
         $('#wf_scene_time').on('input', function () {
-            getSceneData().time = $(this).val();
+            const scene = getSceneData();
+            scene.time = String($(this).val());
+            scene.timeDay = scene.day;
             renderSceneTimeChips();
             saveSceneData();
         });
         $('#wf_scene_time_presets').on('click', '.wf_scene_time_chip', function () {
             const value = String($(this).data('time') || '');
-            getSceneData().time = value;
+            const scene = getSceneData();
+            scene.time = value;
+            scene.timeDay = scene.day;
             $('#wf_scene_time').val(value);
             renderSceneTimeChips();
             saveSceneData();

@@ -11,6 +11,8 @@ import { cutToSentence, endsCleanly, isLooping } from './facts.js';
 /** @typedef {(prompt: string, maxTokens: number) => Promise<string|null>} Ask  One LLM request. */
 
 export const DEFAULT_RECAP_TOKENS = 1536;
+/** Below this every new part would force the older ones to be condensed again. */
+export const MIN_RECAP_TOKENS = 512;
 /** Least room for one reply, whatever the budget: a "thinking" model needs some for itself. */
 const MIN_REPLY_TOKENS = 1024;
 /** Most of the chat one request reads, in characters (about 12k tokens). */
@@ -61,7 +63,7 @@ export async function extendRecap(ask, parts, lines, budget) {
 }
 
 async function summarizeChunk(ask, previous, chunk, budget) {
-    const words = Math.min(300, Math.max(100, Math.round(chunk.length / 100)));
+    const words = Math.min(300, Math.round(budget * CHARS_PER_TOKEN / CHARS_PER_WORD / 3), Math.max(100, Math.round(chunk.length / 100)));
     const prompt = [
         'Write the next part of a "story so far" recap of a roleplay, covering only the messages below. ' +
         'Tell the key events and decisions in order, with the names, places and days involved, then important ' +

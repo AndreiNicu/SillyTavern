@@ -156,7 +156,7 @@ export function renderReport(store, settings) {
             const sr = store?.[rec.id];
             const known = sr ? `✓ ${sr.events?.length || 0}` : '·';
             const mem = memoryCell(sr);
-            rows.push(`<tr><td>${known}</td><td><b>${esc(rec.id)}</b></td><td>${esc(rec.displayName)}</td>` +
+            rows.push(`<tr><td>${known}</td><td><b>${esc(rec.id)}</b>${rec.temporary ? ' <small>(temporary)</small>' : ''}</td><td>${esc(rec.displayName)}</td>` +
                 `<td><small>${facets}</small></td><td><small>${rels}</small></td>` +
                 `<td><small>${mem}</small></td></tr>`);
         }
@@ -232,7 +232,7 @@ export function renderReportText(store) {
     for (const m of idx.manifests) L.push(`  book "${m.world}": schema ${m.schema}, npcs [${m.npcIds.join(', ')}]`);
     L.push(`npcs (${idx.byId.size}):`);
     for (const rec of idx.byId.values()) {
-        L.push(`  ${rec.id} "${rec.displayName}" stored=${store?.[rec.id] ? 'yes' : 'no'} facets={${Object.entries(rec.facets).map(([k, v]) => `${k}:${v}`).join(',')}} book=${rec.world}`);
+        L.push(`  ${rec.id} "${rec.displayName}" stored=${store?.[rec.id] ? 'yes' : 'no'} facets={${Object.entries(rec.facets).map(([k, v]) => `${k}:${v}`).join(',')}} ${rec.temporary ? 'temporary' : `book=${rec.world}`}`);
     }
     const t = idx && getDiagnostics().lastTurn;
     if (t) {

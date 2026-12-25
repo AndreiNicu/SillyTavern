@@ -21,6 +21,7 @@ import { resolvePresence } from './resolver.js';
 import { resolveNameToId, hasTag } from './turntag.js';
 import { ensureRecord, save as saveStore, allRecords, getRecord, bumpPending, resetPending, pendingCount, clearAll, getCompress } from './store.js';
 import { buildInjectionText, applyInjection, clearInjection } from './injector.js';
+import { mergeTempNpcs } from './temp-npcs.js';
 import { captureFromMessage, commitCaptured, forgetCapture } from './capture.js';
 import { runBatchSummary } from './summarize.js';
 import { dropLeakedReplies, isEmptyReply, isLeakedReply } from './reasoning.js';
@@ -98,37 +99,54 @@ function loadSettings() {
 /** Rebuild the NPC index from the current world info. */
 async function refreshIndex() {
     index = await loadIndex();
+    syncTempNpcs();
     setIndex(index);
     dlog('index rebuilt', { npcs: index.byId.size, scenes: index.sceneByUid.size, books: index.manifests.length });
     updateStatusUI();
 }
 
+/** Bring the index's temporary NPCs in line with the ones saved in this chat by the Scene Tracker. */
+function syncTempNpcs() {
+    const ctx = getContext();
+    const user = index.personas?.user;
+    const leftOut = mergeTempNpcs(index, ctx?.chatMetadata?.world_forge_scene?.tempNpcs, [ctx?.name1, user?.name, ...(user?.aliases ?? [])]);
+    if (leftOut.length) dlog('temporary NPCs left out, their name or id is taken:', leftOut);
+}
+
+/** Make sure the index is loaded and knows this chat's temporary NPCs. */
+async function readyIndex() {
+    if (index) syncTempNpcs();
+    else await refreshIndex();
+}
+
 /**
- * WORLD_INFO_ACTIVATED handler: resolve present NPCs, ensure their store
- * records exist, inject their memory block, and record diagnostics. Runs (and
- * is awaited) before extension prompts are gathered, so the injection lands in
- * the same generation.
+ * Resolve present NPCs, ensure their store records exist, inject their memory
+ * block, and record diagnostics. WORLD_INFO_ACTIVATED handler; that event is
+ * skipped when no entry activates, so the interceptor runs this first. Both are
+ * awaited before extension prompts are gathered, so the injection lands in the
+ * same generation.
  *
  * @param {Array<object>} activatedEntries
  */
 async function onWorldInfoActivated(activatedEntries) {
     if (!settings().enabled) return void await clearInjection();
-    if (!index) await refreshIndex();
+    await readyIndex();
 
     const presence = resolvePresence(activatedEntries, index);
     dlog('activation', { entries: activatedEntries?.length ?? 0, mapping: presence.mapping });
 
     // Authoritative scene roster from the World-Forge scene tracker (if used).
-    const sceneIds = settings().sceneGating ? scenePresentIds(index) : null;
+    const rosterIds = scenePresentIds(index);
+    const sceneIds = settings().sceneGating ? rosterIds : null;
     const useScene = !!(sceneIds && sceneIds.size > 0);
 
     // Candidates = activated (mentioned/relevant) NPCs, plus any in-scene NPCs
-    // whose keywords didn't fire this turn so their "now" still injects.
+    // whose keywords didn't fire this turn so their "now" still injects. Temporary
+    // NPCs have no lorebook entry to activate, so the roster always counts for them.
     const candidates = presence.npcIds.slice();
-    if (useScene) {
-        for (const id of sceneIds) {
-            if (index.byId.has(id) && !candidates.includes(id)) candidates.push(id);
-        }
+    for (const id of rosterIds ?? []) {
+        const npc = index.byId.get(id);
+        if (npc && (useScene || npc.temporary) && !candidates.includes(id)) candidates.push(id);
     }
 
     let injected = '';
@@ -195,7 +213,7 @@ function commitBefore(end) {
  */
 async function onMessageSent(messageId) {
     if (!settings().enabled) return;
-    if (!index) await refreshIndex();
+    await readyIndex();
     try {
         commitBefore(messageId);
         updateStatusUI();
@@ -223,7 +241,7 @@ function takeBackGone() {
  */
 async function onMessageSwiped(messageId) {
     if (!settings().enabled) return;
-    if (!index) await refreshIndex();
+    await readyIndex();
     const message = getContext()?.chat?.[messageId];
     if (!message) return;
     readSwipe(message, messageId);
@@ -250,7 +268,7 @@ function readSwipe(message, messageId) {
  */
 async function onCharacterMessage(messageId, type) {
     if (!settings().enabled) return;
-    if (!index) await refreshIndex();
+    await readyIndex();
     warnAboutReply(getContext()?.chat?.[messageId], type);
     try {
         // Restrict prose-mention actor inference to the live scene roster (when
@@ -285,11 +303,17 @@ function dropsLeaked() {
     return !!(settings()?.enabled && settings().dropLeaked && index?.byId.size);
 }
 
-/** Runs on the messages of each prompt before it is built (`generate_interceptor` in manifest.json). */
-globalThis.npcMemory_dropLeakedReplies = function (messages, _contextSize, _abort, type) {
-    if (!dropsLeaked()) return;
-    const removed = dropLeakedReplies(messages, type);
-    if (removed) console.info(`${LOG} left ${removed} message(s) of leaked model reasoning out of the prompt.`);
+/**
+ * Runs on the messages of each prompt before it is built (`generate_interceptor`
+ * in manifest.json): after the user's message is sent, before World Info is read.
+ */
+globalThis.npcMemory_interceptGeneration = async function (messages, _contextSize, _abort, type) {
+    if (dropsLeaked()) {
+        const removed = dropLeakedReplies(messages, type);
+        if (removed) console.info(`${LOG} left ${removed} message(s) of leaked model reasoning out of the prompt.`);
+    }
+    // Otherwise a turn that activates no entry would keep the last turn's memory block.
+    if (settings() && type !== 'quiet') await onWorldInfoActivated([]);
 };
 
 /**
@@ -557,7 +581,7 @@ function updateStatusUI() {
 /* ------------------------------ inspector ------------------------------- */
 
 async function openInspector() {
-    if (!index) await refreshIndex();
+    await readyIndex();
     const html = `<div class="npcmem-report" style="text-align:left">${renderReport(allRecords(), settings())}</div>`;
     try {
         await callGenericPopup(html, POPUP_TYPE.TEXT, '', { wide: true, large: true, allowVerticalScrolling: true });

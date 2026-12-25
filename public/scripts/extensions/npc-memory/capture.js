@@ -28,12 +28,13 @@ const cleanProse = message => stripTags(stripReasoning(String(message.mes ?? '')
 /**
  * Why a reply must not become a memory, or '' when it is fine.
  * @param {string} prose  Reply without reasoning blocks and turn tags.
+ * @param {string} [reasoning]  Reasoning the provider sent separately.
  * @returns {string}
  */
-function unusableReason(prose) {
+function unusableReason(prose, reasoning) {
     if (!prose) return 'it is empty';
     if (isErrorNotice(prose)) return 'it is a provider error notice';
-    if (looksLikeReasoning(prose)) return 'it looks like leaked model reasoning';
+    if (looksLikeReasoning(prose, reasoning)) return 'it looks like leaked model reasoning';
     return '';
 }
 
@@ -70,7 +71,7 @@ export function captureFromMessage(messageId, index, settings, ctx, force = fals
     const reply = stripReasoning(text);
     const prose = stripTags(reply); // memory stores clean prose, never the tag
 
-    const problem = unusableReason(prose);
+    const problem = unusableReason(prose, message.extra.reasoning);
     if (problem) {
         console.warn(`${LOG} message ${messageId} not stored in memory: ${problem}.`);
         // Continuing the message may still turn it into a real reply.
@@ -148,7 +149,7 @@ export function commitCaptured(chat, index, end, start = end - COMMIT_WINDOW) {
         if (!captured?.key || message.is_user || isCommitted(captured.key)) continue;
         // Read now rather than at capture: the user may have edited the reply.
         const text = cleanProse(message);
-        if (unusableReason(text)) continue;
+        if (unusableReason(text, message.extra.reasoning)) continue;
         for (const id of captured.actors) {
             recordEvent(id, {
                 key: captured.key,

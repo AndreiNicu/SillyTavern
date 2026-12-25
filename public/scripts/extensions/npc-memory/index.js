@@ -12,7 +12,7 @@
  * See MEMORY_CONTRACT.md for the full producer/consumer contract.
  */
 
-import { eventSource, event_types, saveSettingsDebounced } from '../../../script.js';
+import { eventSource, event_types, is_send_press, saveSettingsDebounced } from '../../../script.js';
 import { extension_settings, getContext, renderExtensionTemplateAsync } from '../../extensions.js';
 import { callGenericPopup, POPUP_TYPE } from '../../popup.js';
 
@@ -23,6 +23,7 @@ import { ensureRecord, save as saveStore, allRecords, getRecord, bumpPending, re
 import { buildInjectionText, applyInjection, clearInjection } from './injector.js';
 import { captureFromMessage, commitCaptured, forgetCapture } from './capture.js';
 import { runBatchSummary } from './summarize.js';
+import { dropLeakedReplies, isLeakedReply } from './reasoning.js';
 import { compressChat, uncompressChat, applyRecapFromMarker } from './compress.js';
 import { DEFAULT_RECAP_TOKENS, MIN_RECAP_TOKENS } from './recap.js';
 import { openMemoryManager } from './manage.js';
@@ -47,6 +48,8 @@ const defaultSettings = {
     // Turn-tag loop (contract §7).
     emitTag: true,
     stripTags: true,
+    // Keep replies that are only the model's planning out of later prompts.
+    dropLeaked: true,
     // Batched summarization (contract §9).
     summarize: true,
     summarizeEvery: 4,
@@ -243,10 +246,12 @@ function readSwipe(message, messageId) {
  * it. The reply itself is recorded later, as it may still be swiped away; the
  * ones before it (group chats, replies without a user turn between) are final.
  * @param {number} messageId
+ * @param {string} [type]  Generation type, or where else the message came from.
  */
-async function onCharacterMessage(messageId) {
+async function onCharacterMessage(messageId, type) {
     if (!settings().enabled) return;
     if (!index) await refreshIndex();
+    warnAboutReply(getContext()?.chat?.[messageId], type);
     try {
         // Restrict prose-mention actor inference to the live scene roster (when
         // the World-Forge Scene Tracker provides one) so a name merely mentioned
@@ -275,6 +280,43 @@ async function onCharacterMessage(messageId) {
     }
 }
 
+/** Whether leaked planning is kept out of this chat's prompts. Other chats may discuss prompts for real. */
+function dropsLeaked() {
+    return !!(settings()?.enabled && settings().dropLeaked && index?.byId.size);
+}
+
+/** Runs on the messages of each prompt before it is built (`generate_interceptor` in manifest.json). */
+globalThis.npcMemory_dropLeakedReplies = function (messages, _contextSize, _abort, type) {
+    if (!dropsLeaked()) return;
+    const removed = dropLeakedReplies(messages, type);
+    if (removed) console.info(`${LOG} left ${removed} message(s) of leaked model reasoning out of the prompt.`);
+};
+
+/**
+ * Tell the user when a new reply is empty or only leaked planning.
+ * @param {object} message
+ * @param {string} [type]  As for `onCharacterMessage`.
+ */
+function warnAboutReply(message, type) {
+    if (!message?.extra?.api || ['first_message', 'command', 'extension'].includes(type)) return;
+    if (dropsLeaked() && isLeakedReply(message)) {
+        warnToast('This reply looks like the model\'s planning, not the story. It is left out of memory and later prompts. Swipe for a new one.');
+    } else if (isEmptyReply(message)) {
+        warnIfStaysEmpty(message);
+    }
+}
+
+const isEmptyReply = message => !String(message.mes ?? '').trim() && !message.extra?.media?.length;
+
+/** An empty reply is normal when the model calls a tool: more follows, so wait until it is done. */
+function warnIfStaysEmpty(message) {
+    setTimeout(() => {
+        if (getContext()?.chat?.at(-1) !== message || !isEmptyReply(message)) return;
+        if (is_send_press) return warnIfStaysEmpty(message);
+        warnToast('The model sent an empty reply. Swipe to try again. If it keeps happening, raise the maximum response length: thinking may use it up.');
+    }, 500);
+}
+
 /**
  * Build the relevance query from the most recent conversation turns (the
  * strongest signal for what the current moment is about). Messages hidden by chat
@@ -287,7 +329,7 @@ function recentQueryText(ctx) {
     const n = Number(settings().relevanceWindow) > 0 ? Number(settings().relevanceWindow) : 3;
     const compressedTo = getCompress()?.cutMesId ?? -1;
     const isStory = ({ type, tool_invocations } = {}) => !tool_invocations && (!type || type === 'narrator');
-    return chat.filter((m, i) => m && (!m.is_system || (i <= compressedTo && isStory(m.extra)))).slice(-n).map(m => String(m.mes ?? '')).join('\n');
+    return chat.filter((m, i) => m && !isLeakedReply(m) && (!m.is_system || (i <= compressedTo && isStory(m.extra)))).slice(-n).map(m => String(m.mes ?? '')).join('\n');
 }
 
 async function onChatChanged() {
@@ -351,6 +393,7 @@ async function addSettingsPanel() {
     bindCheckbox('#npcmem_relationships', 'relationshipHints');
     bindCheckbox('#npcmem_emittag', 'emitTag');
     bindCheckbox('#npcmem_striptags', 'stripTags');
+    bindCheckbox('#npcmem_dropleaked', 'dropLeaked');
     bindCheckbox('#npcmem_debug', 'debugLog', (on) => setVerbose(on));
 
     bindCheckbox('#npcmem_summarize', 'summarize');
@@ -459,6 +502,11 @@ function progressToast(msg) {
     if (typeof toastr === 'undefined') { console.info(`${LOG} ${msg}`); return () => {}; }
     const el = toastr.info(msg, 'NPC Memory', { timeOut: 0, extendedTimeOut: 0, tapToDismiss: false });
     return () => { try { toastr.clear(el); } catch { /* noop */ } };
+}
+
+function warnToast(msg) {
+    if (typeof toastr !== 'undefined') toastr.warning(msg, 'NPC Memory', { timeOut: 10000, preventDuplicates: true });
+    else console.warn(`${LOG} ${msg}`);
 }
 
 function toast(msg) {

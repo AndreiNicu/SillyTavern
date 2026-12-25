@@ -38,6 +38,15 @@ describe('parseFacts', () => {
     test('keeps facts that begin with a "nothing" word', () => {
         expect(parseFacts('None of them knew Anna lied.')).toEqual(['None of them knew Anna lied.']);
     });
+    test('a loop over several lines keeps what came before it, once', () => {
+        const key = 'Anna kept the key.';
+        expect(parseFacts(`Tom lied to her.\n${`${key}\n`.repeat(9)}Anna kept th`)).toEqual(['Tom lied to her.', key]);
+        expect(parseFacts(`${`${key}\nTom lied to her.\n`.repeat(4)}Anna left to`)).toEqual([key, 'Tom lied to her.']);
+    });
+    test('repeated lines and a cut-off copy are dropped', () => {
+        expect(parseFacts('Anna kept the key.\n- anna kept the key\nTom lied to her.')).toEqual(['Anna kept the key.', 'Tom lied to her.']);
+        expect(parseFacts('Anna kept the key.\nTom lied to her.\nAnna kept th')).toEqual(['Anna kept the key.', 'Tom lied to her.']);
+    });
     test('drops runaway lines and keeps the rest', () => {
         const loop = 'He moved as though through water. ';
         expect(parseFacts(`- Anna kept the key.\n- ${loop.repeat(4)}\n- ${'word '.repeat(150)}`)).toEqual(['Anna kept the key.']);

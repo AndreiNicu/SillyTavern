@@ -137,7 +137,7 @@ describe('long-term limits', () => {
         expect(rec.longTerm).toHaveLength(26);
     });
     test('an unusable merge reply changes nothing', async () => {
-        for (const merge of ['NONE', down, lines(2), lines(16)]) {
+        for (const merge of ['NONE', down, lines(2), lines(16), `${lines(7)}\nMerged 0.`]) {
             openEmptyChat();
             const rec = capture();
             fill(26);

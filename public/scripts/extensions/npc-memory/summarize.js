@@ -14,7 +14,7 @@
  */
 
 import { allRecords, addLongTerm, isErrorNotice } from './store.js';
-import { isEmptyReply, isLooping, isRunaway, parseFacts, parseLines } from './facts.js';
+import { isEmptyReply, isLooping, isRunaway, parseFacts, parseLines, uniqueLines } from './facts.js';
 import { dlog } from './debug.js';
 
 const LOG = '[npc-memory]';
@@ -151,7 +151,8 @@ async function mergeOldLongTerm(rec, ctx, settings, who, isCurrent) {
     if (!isCurrent()) return;
     // Too few lines means a cut-off or lazy reply; the user may also have deleted
     // some of these in the memory manager meanwhile.
-    const plausible = merged.length >= Math.ceil(old.length / 4) && merged.length < old.length && !merged.some(isRunaway);
+    const plausible = merged.length >= Math.ceil(old.length / 4) && merged.length < old.length
+        && !merged.some(isRunaway) && uniqueLines(merged).length === merged.length;
     if (!plausible || !old.every((e, i) => rec.longTerm[i] === e)) {
         dlog('long-term merge: skipped', { id: rec.id, from: old.length, to: merged.length });
         return;

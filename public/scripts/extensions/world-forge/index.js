@@ -2496,6 +2496,7 @@ async function refreshSceneFromChat() {
     if (typeof parsed.location === 'string' && parsed.location.trim()) {
         scene.location = parsed.location.trim();
     }
+    const timeBefore = scene.time;
     if (typeof parsed.time === 'string' && parsed.time.trim()) {
         scene.time = parsed.time.trim();
     }
@@ -2506,7 +2507,7 @@ async function refreshSceneFromChat() {
     }
     // Day only auto-advances once the user has opted in by setting a day (>= 1),
     // and only on explicit in-text time skips — never reset or started from a scan.
-    const added = scene.day >= 1 ? plausibleDayAdvance(parsed.dayAdvance, newText) : 0;
+    const added = scene.day >= 1 ? plausibleDayAdvance(parsed.dayAdvance, newText, timeBefore, parsed.time) : 0;
     scene.day += added;
     scene.scannedTo = scannedTo;
     scannedMessages = chat.slice(0, scannedTo);
@@ -2516,7 +2517,8 @@ async function refreshSceneFromChat() {
     const { removed, renamed } = applyScanToRoster(scene, parsed, roster, {
         transcript,
         moved,
-        partial: read.repaired === 'truncated',
+        // Also when the model left the list out: that says nothing about who is there.
+        partial: read.repaired === 'truncated' || !Array.isArray(parsed.present),
     });
     // Portraits are stored by name, so one saved under the old name comes along.
     for (const [from, to] of renamed) {
@@ -2615,6 +2617,8 @@ async function maybeAutoScan() {
         lastAutoScanMsgCount = aiMessageCount();
         updateSceneExtensionPrompt();
         if (sceneOpen) renderScene();
+        // The error of an earlier refresh no longer applies.
+        if ($sceneStatus?.hasClass('wf_scene_error')) setSceneStatus('');
         if (removed) log(`auto-scan dropped ${removed} from the scene`);
     } catch (e) {
         // Non-fatal: a flaky scan must never interrupt the chat.

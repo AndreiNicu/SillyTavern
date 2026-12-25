@@ -161,16 +161,46 @@ const NEXT_UNIT = /(?<!\b(?:in|within|for) )\bthe (?:next|following) (week|month
 /** People talk about other days far more often than they skip to them. */
 const SPEECH = /"[^"\n]*"|“[^”\n]*”|«[^»\n]*»/g;
 const OVERNIGHT = /\b(?:next|following) (?:day|morning|afternoon|evening|night)\b/g;
+/** A night that passed without one of the phrases above. Falling asleep is left out: the waking that follows would count again. */
+const NEW_DAY = /\b(?:woke|wakes?|awoke|awakens?|awakened|overnight|dawn|daybreak|sunrise|first light|(?:a|the) new day|by morning|morning (?:comes|came|arrives|arrived|breaks|broke)|the night (?:passes|passed)|skip (?:ahead |forward )?to (?:tomorrow|morning))\b/;
+
+/** Hours the times of day cover; past midnight counts on from 24. */
+const DAY_PARTS = [
+    [/\b(?:midnight)\b/, 24, 24], [/\b(?:dawn|daybreak|sunrise)\b/, 4, 7], [/\bmorning\b/, 5, 11], [/\b(?:noon|midday)\b/, 12, 12],
+    [/\bafternoon\b/, 13, 17], [/\b(?:evening|dusk|sunset)\b/, 18, 21], [/\b(?:night|tonight)\b/, 20, 28],
+];
+
+/** The earliest and latest hour a scene time ("4PM", "16:30", "late evening") can mean, or null. */
+function hoursOf(time) {
+    const text = String(time ?? '').toLowerCase();
+    const clock = text.match(/\b(\d{1,2})(?:[:.](\d{2}))?\s*([ap])\.?m\b/) ?? text.match(/\b(\d{1,2}):(\d{2})\b/);
+    if (clock) {
+        const hour = (clock[3] ? Number(clock[1]) % 12 + (clock[3] === 'p' ? 12 : 0) : Number(clock[1])) + Number(clock[2] ?? 0) / 60;
+        return hour < 4 ? [hour + 24, hour + 24] : [hour, hour];
+    }
+    const part = DAY_PARTS.find(([word]) => word.test(text));
+    return part ? [part[1], part[2]] : null;
+}
+
+/** Whether the clock went back, as it does overnight. Two hours of slack, since the side LLM rewords times. */
+function clockWentBack(before, after) {
+    const [from, to] = [hoursOf(before), hoursOf(after)];
+    return !!from && !!to && from[0] - to[1] >= 2;
+}
 
 /**
- * How many days to add for a scan. Small side LLMs report jumps of several days
- * on a morning walk, so more than one day needs a skip of that length in the
- * narration. The phrases are English; other languages get at most a day per scan.
+ * How many days to add for a scan. Small side LLMs report a day on an ordinary
+ * afternoon and several on a morning walk, so the claim needs support: a skip of
+ * that length in the narration, or for a single day someone waking up or the
+ * scene's clock going back. The phrases are English; the clock works for any
+ * language the side LLM reports in English times.
  * @param {any} claimed  The side LLM's `dayAdvance`.
  * @param {string} newText  The messages no earlier scan has read.
+ * @param {string} [timeBefore]  The scene's time before this scan.
+ * @param {string} [timeAfter]  The time this scan reports.
  * @returns {number}
  */
-export function plausibleDayAdvance(claimed, newText) {
+export function plausibleDayAdvance(claimed, newText, timeBefore = '', timeAfter = '') {
     const days = Math.round(Number(claimed));
     if (!Number.isFinite(days) || days <= 0 || !String(newText ?? '').trim()) return 0;
     const text = String(newText).replace(SPEECH, '"').toLowerCase().replace(/\s+/g, ' ');
@@ -180,7 +210,8 @@ export function plausibleDayAdvance(claimed, newText) {
         const amount = n1 ?? n2;
         stated += (NUMBER_WORDS[amount] ?? Number(amount)) * UNIT_DAYS[unit1 ?? unit2];
     }
-    return Math.min(days, Math.max(1, stated));
+    if (!stated && (NEW_DAY.test(text) || clockWentBack(timeBefore, timeAfter))) stated = 1;
+    return Math.min(days, stated);
 }
 
 /**

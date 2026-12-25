@@ -79,13 +79,36 @@ export function isRunaway(text) {
     return String(text ?? '').length > MAX_FACT_LEN || isLooping(text);
 }
 
+/** What makes two lines the same: their words, not their case or punctuation. */
+const lineKey = line => (line.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(' ');
+
+/** The lines without repeats, and without a last line cut off while repeating an earlier one. */
+export function uniqueLines(lines) {
+    const seen = new Set();
+    return lines.filter((line, i) => {
+        const key = lineKey(line);
+        if (seen.has(key)) return false;
+        if (i === lines.length - 1 && key.length >= 8 && [...seen].some(k => k.startsWith(key))) return false;
+        seen.add(key);
+        return true;
+    });
+}
+
 /**
- * Parse an LLM list response into clean fact lines, without runaway ones.
+ * Parse an LLM list response into clean fact lines, without repeats and runaway
+ * lines. When a line comes up three times the model was looping, so nothing
+ * after the first repeat counts.
  * @param {string} text
  * @returns {string[]}
  */
 export function parseFacts(text) {
-    return parseLines(text).filter(l => !isRunaway(l));
+    let lines = parseLines(text);
+    const keys = lines.map(lineKey);
+    if (keys.some(key => keys.filter(k => k === key).length >= 3)) {
+        const repeat = keys.findIndex((key, i) => keys.indexOf(key) < i);
+        lines = lines.slice(0, repeat);
+    }
+    return uniqueLines(lines).filter(l => !isRunaway(l));
 }
 
 /**

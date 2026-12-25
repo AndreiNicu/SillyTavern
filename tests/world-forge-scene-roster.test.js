@@ -225,7 +225,7 @@ test('plausibleDayAdvance needs a skip of that length in the new text', () => {
         [-2, 'Anna waits.', 0],
         ['x', 'Anna waits.', 0],
         [2, '', 0],
-        [6, 'They walk to the garage in the morning sun.', 1],
+        [6, 'They walk to the garage in the morning sun.', 0],
         [1, 'Anna wakes to birdsong.', 1],
         [3, 'Three days later, Anna calls.', 3],
         [14, 'Three days later, Anna calls.', 3],
@@ -238,12 +238,27 @@ test('plausibleDayAdvance needs a skip of that length in the new text', () => {
         [3, 'Three days have gone by.', 3],
         [14, 'Over the next two weeks, the house fell quiet.', 14],
         [31, 'The following month brought rain.', 31],
-        [7, 'My exam is next week.', 1],
-        [31, 'Rent is due next month.', 1],
-        [7, 'He would decide in the next week.', 1],
-        [14, 'Over the past two weeks, things have been tough.', 1],
-        [366, 'She has lived here for over a year.', 1],
-        [7, 'Anna sighs. "Three weeks later he called me." She looks away.', 1],
+        [7, 'My exam is next week.', 0],
+        [31, 'Rent is due next month.', 0],
+        [7, 'He would decide in the next week.', 0],
+        [14, 'Over the past two weeks, things have been tough.', 0],
+        [366, 'She has lived here for over a year.', 0],
+        [7, 'Anna sighs. "Three weeks later he called me." She looks away.', 0],
         [3, '“See you!” Three days later, Anna calls. “Hi.”', 3],
+        [1, 'They have lunch by the pool.', 0],
+        [4, 'He falls asleep. Dawn finds him on the couch.', 1],
+        [1, 'Anna says "I woke at six." They eat.', 0],
     ]) expect([claimed, text, plausibleDayAdvance(claimed, text)]).toEqual([claimed, text, expected]);
+});
+
+test('plausibleDayAdvance takes a clock that went back as a night', () => {
+    const days = (before, after, claimed = 1) => plausibleDayAdvance(claimed, 'Anna pours coffee.', before, after);
+    for (const [before, after] of [
+        ['night', 'morning'], ['11:30 PM', '8:00 AM'], ['evening', '7 a.m.'], ['1:00 AM', 'morning'], ['22:15', '06:40'], ['afternoon', 'early morning'],
+    ]) expect([before, after, days(before, after)]).toEqual([before, after, 1]);
+    for (const [before, after] of [
+        ['morning', 'afternoon'], ['10:00 AM', 'morning'], ['4:15 PM', '4:00 PM'], ['night', '1:00 AM'], ['evening', 'midnight'], ['', 'morning'], ['night', ''], ['Friday', 'morning'],
+    ]) expect([before, after, days(before, after)]).toEqual([before, after, 0]);
+    expect(days('night', 'morning', 0)).toBe(0);
+    expect(days('night', 'morning', 5)).toBe(1);
 });

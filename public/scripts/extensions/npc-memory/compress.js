@@ -2,7 +2,7 @@
  * Chat compression / checkpoint for the NPC Memory consumer (contract §9).
  *
  * Compresses the chat-so-far into a narrative "story so far" recap and injects
- * it at the top of the prompt, while hiding the older messages from the prompt
+ * it right before the messages that are left, while hiding the older ones
  * (is_system) — the chat file itself is preserved, only marked. Only messages
  * after the marker are sent to the model, plus the recap. Reversible.
  */
@@ -32,17 +32,17 @@ export function applyRecapFromMarker() {
     }
 }
 
-/** Inject the recap block at the top of the prompt (scenario-like). */
+/** Inject the recap block where the hidden messages were: right before the chat. */
 export function applyRecap(summary) {
     if (!summary) { clearRecap(); return; }
     const text = '[Story so far. This is the narrator\'s knowledge: a character knows only what they witnessed or were told.]\n' +
         `${summary}\n\nThe scene continues from here.`;
-    setExtensionPrompt(RECAP_KEY, text, extension_prompt_types.IN_PROMPT, 0, false, extension_prompt_roles.SYSTEM);
+    setExtensionPrompt(RECAP_KEY, text, extension_prompt_types.BEFORE_CHAT, 0, false, extension_prompt_roles.SYSTEM);
 }
 
 /** Remove the recap injection. */
 export function clearRecap() {
-    setExtensionPrompt(RECAP_KEY, '', extension_prompt_types.IN_PROMPT, 0);
+    setExtensionPrompt(RECAP_KEY, '', extension_prompt_types.BEFORE_CHAT, 0);
 }
 
 /**

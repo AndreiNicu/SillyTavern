@@ -6,7 +6,11 @@
  * before extension prompts are gathered during generation, an injection set
  * from the activation handler lands in the same generation's prompt.
  *
- * `buildInjectionText` is pure (no SillyTavern imports) so it stays unit-
+ * The turn-tag instruction is injected on its own, at the very end of the chat:
+ * it asks for something at the end of the reply, and models tend to forget it
+ * when it sits further up.
+ *
+ * `buildInjectionParts` is pure (no SillyTavern imports) so it stays unit-
  * testable; the apply/clear helpers lazy-import script.js at call time.
  *
  * Phase 1 surfaces presence and manifest relationship hints among co-present
@@ -19,10 +23,12 @@ import { selectRelevant } from './relevance.js';
 
 /** Unique key for this extension's prompt injection. */
 export const INJECT_KEY = 'npc_memory';
+/** Key for the turn-tag instruction. */
+export const TAG_KEY = 'npc_memory_turntag';
 
 /**
- * Build the injection text for the present NPCs. Returns '' when there is
- * nothing worth injecting (so the prompt stays clean).
+ * Build the memory block for the present NPCs and the turn-tag instruction.
+ * Either is '' when there is nothing worth injecting (so the prompt stays clean).
  *
  * @param {string[]} npcIds      Present NPC ids; may be empty, which leaves only
  *   the turn-tag instruction.
@@ -30,9 +36,9 @@ export const INJECT_KEY = 'npc_memory';
  * @param {object} settings
  * @param {(id:string)=>(object|undefined)} [getRecord]  Store accessor.
  * @param {{ sceneId?: string|null, personaName?: string, queryText?: string, inSceneIds?: Set<string>|null }} [extra]
- * @returns {string}
+ * @returns {{ memory: string, tag: string }}
  */
-export function buildInjectionText(npcIds, index, settings, getRecord = () => undefined, extra = {}) {
+export function buildInjectionParts(npcIds, index, settings, getRecord = () => undefined, extra = {}) {
     npcIds = Array.isArray(npcIds) ? npcIds : [];
     const cap = Number(settings.maxNpcs) > 0 ? Number(settings.maxNpcs) : npcIds.length;
     const present = npcIds.slice(0, cap);
@@ -93,21 +99,21 @@ export function buildInjectionText(npcIds, index, settings, getRecord = () => un
         lines.unshift(...header);
     }
 
-    let block = lines.length ? `[NPC Memory]\n${lines.join('\n')}` : '';
+    const memory = lines.length ? `[NPC Memory]\n${lines.join('\n')}` : '';
 
     // Turn-tag emit-instruction (consumer-owned lever, contract §7 step 1).
     // Needed on every turn, also when no NPC is relevant yet: the reply may bring
     // one in.
+    let tag = '';
     if (settings.emitTag !== false && index.byId.size > 0) {
         const allIds = [...index.byId.keys()];
         const sceneIds = [...new Set([...index.sceneByUid.values()].map(s => s.id))];
         const personaName = extra.personaName || index.personas?.user?.name || '';
         const inScene = hasRoster ? allIds.filter(id => extra.inSceneIds.has(id)) : [];
-        const instr = buildEmitInstruction(inScene, allIds, sceneIds, personaName);
-        block = block ? `${block}\n\n${instr}` : `[NPC Memory]\n${instr}`;
+        tag = buildEmitInstruction(inScene, allIds, sceneIds, personaName);
     }
 
-    return block;
+    return { memory, tag };
 }
 
 /**
@@ -174,23 +180,39 @@ function relationshipHints(present, index) {
     return out;
 }
 
+/** Whether the reply being generated should end with a turn tag. */
+let tagWanted = true;
+
 /**
- * Apply (or clear) the injection for the current turn.
+ * Note what is being generated. A quiet prompt (a picture description, a
+ * summary) or a message written for the user is not a reply to tag.
+ * @param {string} [type]  Generation type.
+ */
+export function setGenerationType(type) {
+    tagWanted = type !== 'quiet' && type !== 'impersonate';
+}
+
+/**
+ * Apply (or clear) the injections for the current turn.
  *
- * @param {string} text     Injection text; '' clears the injection.
+ * @param {{ memory: string, tag: string }} parts  '' clears that injection.
  * @param {object} settings
  */
-export async function applyInjection(text, settings) {
+export async function applyInjection({ memory, tag }, settings) {
     const { setExtensionPrompt, extension_prompt_types, extension_prompt_roles } = await import('../../../script.js');
     const role = resolveRole(extension_prompt_roles, settings.role);
     const depth = Number.isFinite(Number(settings.depth)) ? Number(settings.depth) : 2;
-    setExtensionPrompt(INJECT_KEY, text || '', extension_prompt_types.IN_CHAT, depth, false, role);
+    setExtensionPrompt(INJECT_KEY, memory, extension_prompt_types.IN_CHAT, depth, false, role);
+    // As the last message, an assistant one would read as the start of the reply.
+    const tagRole = role === extension_prompt_roles.ASSISTANT ? extension_prompt_roles.SYSTEM : role;
+    setExtensionPrompt(TAG_KEY, tag, extension_prompt_types.IN_CHAT, 0, false, tagRole, () => tagWanted);
 }
 
-/** Clear any standing injection. */
+/** Clear any standing injections. */
 export async function clearInjection() {
     const { setExtensionPrompt, extension_prompt_types } = await import('../../../script.js');
     setExtensionPrompt(INJECT_KEY, '', extension_prompt_types.IN_CHAT, 0);
+    setExtensionPrompt(TAG_KEY, '', extension_prompt_types.IN_CHAT, 0);
 }
 
 function resolveRole(roles, role) {

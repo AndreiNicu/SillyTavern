@@ -930,7 +930,8 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
         chatCompletion.reserveBudget(continueMessageCollection);
     }
 
-    const lastChatPrompt = messages[messages.length - 1];
+    // In-chat injections at depth 0 come after the last chat message
+    const lastChatPrompt = messages.findLast(x => !x.injected);
     const message = await Message.createAsync('user', oai_settings.send_if_empty, 'emptyUserMessageReplacement');
     if (lastChatPrompt && lastChatPrompt.role === 'assistant' && oai_settings.send_if_empty && chatCompletion.canAfford(message)) {
         chatCompletion.insert(message, 'chatHistory');

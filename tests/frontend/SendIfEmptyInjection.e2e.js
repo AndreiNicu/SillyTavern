@@ -2,6 +2,9 @@ import { test, expect } from '@playwright/test';
 import { testSetup } from './frontent-test-utils.js';
 
 test('"Replace empty message" still applies with an injection at depth 0', async ({ page }) => {
+    // Pages opening the same character at once would clash over its first chat file.
+    await page.route('**/api/chats/get', route => route.fulfill({ json: [] }));
+    await page.route('**/api/chats/save', route => route.fulfill({ json: { ok: true } }));
     await testSetup.awaitST({ page });
     const contents = await page.evaluate(async () => {
         const { Generate, changeMainAPI, getCharacters, selectCharacterById, setExtensionPrompt, extension_prompt_types } = await import('/script.js');

@@ -35,7 +35,12 @@ function buildPrompt(page, options) {
 }
 
 test.describe('Extension prompts before the chat', () => {
-    test.beforeEach(testSetup.awaitST);
+    test.beforeEach(async ({ page }) => {
+        // Pages opening the same character at once would clash over its first chat file.
+        await page.route('**/api/chats/get', route => route.fulfill({ json: [] }));
+        await page.route('**/api/chats/save', route => route.fulfill({ json: { ok: true } }));
+        await testSetup.awaitST({ page });
+    });
 
     test('go after the static prompts and before the first message, once', async ({ page }) => {
         const { contents } = await buildPrompt(page, { messages: 2 });

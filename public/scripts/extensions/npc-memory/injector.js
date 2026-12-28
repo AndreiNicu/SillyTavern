@@ -203,9 +203,8 @@ export async function applyInjection({ memory, tag }, settings) {
     const role = resolveRole(extension_prompt_roles, settings.role);
     const depth = Number.isFinite(Number(settings.depth)) ? Number(settings.depth) : 2;
     setExtensionPrompt(INJECT_KEY, memory, extension_prompt_types.IN_CHAT, depth, false, role);
-    // As the last message, an assistant one would read as the start of the reply.
-    const tagRole = role === extension_prompt_roles.ASSISTANT ? extension_prompt_roles.SYSTEM : role;
-    setExtensionPrompt(TAG_KEY, tag, extension_prompt_types.IN_CHAT, 0, false, tagRole, () => tagWanted);
+    // Always a system message: at the end of the chat, any other role would pass for the user's turn or the start of the reply.
+    setExtensionPrompt(TAG_KEY, tag, extension_prompt_types.IN_CHAT, 0, false, extension_prompt_roles.SYSTEM, () => tagWanted);
 }
 
 /** Clear any standing injections. */

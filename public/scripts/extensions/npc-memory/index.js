@@ -617,6 +617,8 @@ export async function init() {
     registerSlashCommand();
 
     eventSource.on(event_types.CHAT_CHANGED, onChatChanged);
+    // Dry runs (token counts) skip the interceptor, which would leave the type of the last real generation.
+    eventSource.on(event_types.GENERATION_STARTED, (type, _params, dryRun) => { if (dryRun) setGenerationType(type); });
     eventSource.on(event_types.WORLD_INFO_ACTIVATED, onWorldInfoActivated);
     eventSource.on(event_types.MESSAGE_SENT, onMessageSent);
     eventSource.on(event_types.MESSAGE_SWIPED, onMessageSwiped);

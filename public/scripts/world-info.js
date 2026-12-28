@@ -92,6 +92,10 @@ export let world_info_use_group_scoring = false;
 export let world_info_character_strategy = world_info_insertion_strategy.character_first;
 export let world_info_budget_cap = 0;
 export let world_info_max_recursion_steps = 0;
+// Send Before/After entries that are not always active at a chat depth instead. They change
+// from turn to turn, and above the chat every change invalidates the provider's prefix cache.
+export let world_info_dynamic_at_depth = false;
+export let world_info_dynamic_depth = 2;
 export let world_info_llm_filter_enabled = false;
 export let world_info_llm_filter_profile = '';
 export let world_info_llm_filter_context_messages = 5;
@@ -867,6 +871,8 @@ export function getWorldInfoSettings() {
         world_info_budget_cap,
         world_info_use_group_scoring,
         world_info_max_recursion_steps,
+        world_info_dynamic_at_depth,
+        world_info_dynamic_depth,
         world_info_llm_filter_enabled,
         world_info_llm_filter_profile,
         world_info_llm_filter_context_messages,
@@ -903,6 +909,8 @@ export function updateWorldInfoSettings(settings, activeWorldInfo) {
         world_info_budget_cap: (value) => world_info_budget_cap = Number(value),
         world_info_use_group_scoring: (value) => world_info_use_group_scoring = Boolean(value),
         world_info_max_recursion_steps: (value) => world_info_max_recursion_steps = Number(value),
+        world_info_dynamic_at_depth: (value) => world_info_dynamic_at_depth = Boolean(value),
+        world_info_dynamic_depth: (value) => world_info_dynamic_depth = clampDynamicDepth(value),
         world_info_llm_filter_enabled: (value) => world_info_llm_filter_enabled = Boolean(value),
         world_info_llm_filter_profile: (value) => world_info_llm_filter_profile = String(value ?? ''),
         world_info_llm_filter_context_messages: (value) => world_info_llm_filter_context_messages = Math.max(1, Math.min(50, Number(value) || 5)),
@@ -941,6 +949,28 @@ export const world_info_position = {
     EMBottom: 6,
     outlet: 7,
 };
+
+/**
+ * @param {any} value Chat depth for dynamic entries
+ * @returns {number} A whole number from 0 to 100
+ */
+function clampDynamicDepth(value) {
+    return Math.max(0, Math.min(100, Math.round(Number(value)) || 0));
+}
+
+/**
+ * Where an activated entry goes in the prompt. Differs from the entry's own position only for
+ * Before/After entries that are not always active, while "Dynamic Entries at Depth" is on.
+ * @param {WIScanEntry} entry Activated entry
+ * @returns {{ position: number, depth: number, role: number }}
+ */
+function getEffectivePosition(entry) {
+    const isStatic = entry.constant || entry.decorators?.includes('@@activate');
+    if (world_info_dynamic_at_depth && !isStatic && [world_info_position.before, world_info_position.after].includes(entry.position)) {
+        return { position: world_info_position.atDepth, depth: world_info_dynamic_depth, role: extension_prompt_roles.SYSTEM };
+    }
+    return { position: entry.position, depth: entry.depth ?? DEFAULT_DEPTH, role: entry.role ?? extension_prompt_roles.SYSTEM };
+}
 
 export const wi_anchor_position = {
     before: 0,
@@ -1020,6 +1050,10 @@ export function setWorldInfoSettings(settings, data) {
         world_info_use_group_scoring = Boolean(settings.world_info_use_group_scoring);
     if (settings.world_info_max_recursion_steps !== undefined)
         world_info_max_recursion_steps = Number(settings.world_info_max_recursion_steps);
+    if (settings.world_info_dynamic_at_depth !== undefined)
+        world_info_dynamic_at_depth = Boolean(settings.world_info_dynamic_at_depth);
+    if (settings.world_info_dynamic_depth !== undefined)
+        world_info_dynamic_depth = clampDynamicDepth(settings.world_info_dynamic_depth);
 
     // Migrate old settings
     if (world_info_budget > 100) {
@@ -1070,6 +1104,10 @@ export function setWorldInfoSettings(settings, data) {
 
     $('#world_info_max_recursion_steps').val(world_info_max_recursion_steps);
     $('#world_info_max_recursion_steps_counter').val(world_info_max_recursion_steps);
+
+    $('#world_info_dynamic_at_depth').prop('checked', world_info_dynamic_at_depth);
+    $('#world_info_dynamic_depth').val(world_info_dynamic_depth);
+    $('#world_info_dynamic_depth_row').toggle(world_info_dynamic_at_depth);
 
     $('#world_info_llm_filter_enabled').prop('checked', world_info_llm_filter_enabled);
     $('#world_info_llm_filter_context_messages').val(world_info_llm_filter_context_messages);
@@ -5914,7 +5952,8 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
     // Appends from insertion order 999 to 1. Use unshift for this purpose
     // TODO (kingbri): Change to use WI Anchor positioning instead of separate top/bottom arrays
     [...allActivatedEntries.values()].sort(sortFn).forEach((entry) => {
-        const regexDepth = entry.position === world_info_position.atDepth ? (entry.depth ?? DEFAULT_DEPTH) : null;
+        const { position, depth, role } = getEffectivePosition(entry);
+        const regexDepth = position === world_info_position.atDepth ? depth : null;
         const content = getRegexedString(entry.content, regex_placement.WORLD_INFO, { depth: regexDepth, isMarkdown: false, isPrompt: true });
 
         if (!content) {
@@ -5922,7 +5961,7 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
             return;
         }
 
-        switch (entry.position) {
+        switch (position) {
             case world_info_position.before:
                 WIBeforeEntries.unshift(content);
                 break;
@@ -5946,14 +5985,14 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
                 ANBottomEntries.unshift(content);
                 break;
             case world_info_position.atDepth: {
-                const existingDepthIndex = WIDepthEntries.findIndex((e) => e.depth === (entry.depth ?? DEFAULT_DEPTH) && e.role === (entry.role ?? extension_prompt_roles.SYSTEM));
+                const existingDepthIndex = WIDepthEntries.findIndex((e) => e.depth === depth && e.role === role);
                 if (existingDepthIndex !== -1) {
                     WIDepthEntries[existingDepthIndex].entries.unshift(content);
                 } else {
                     WIDepthEntries.push({
-                        depth: entry.depth,
+                        depth: depth,
                         entries: [content],
-                        role: entry.role ?? extension_prompt_roles.SYSTEM,
+                        role: role,
                     });
                 }
                 break;
@@ -7025,6 +7064,19 @@ export function initWorldInfo() {
         } else {
             saveSettings();
         }
+    });
+
+    $('#world_info_dynamic_at_depth').on('input', function () {
+        world_info_dynamic_at_depth = !!$(this).prop('checked');
+        $('#world_info_dynamic_depth_row').toggle(world_info_dynamic_at_depth);
+        saveSettings();
+    });
+
+    $('#world_info_dynamic_depth').on('input', function () {
+        world_info_dynamic_depth = clampDynamicDepth($(this).val());
+        saveSettings();
+    }).on('change', function () {
+        $(this).val(world_info_dynamic_depth);
     });
 
     $('#world_info_llm_filter_enabled').on('input', function () {

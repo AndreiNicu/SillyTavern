@@ -3416,7 +3416,8 @@ const SCENE_CSS = `
 .wf_scene_cycle_anchor input { width: 3.6em; }
 .wf_scene_cycle_toggle { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; cursor: pointer; user-select: none; }
 .wf_scene_cycle_toggle input { margin: 0; }
-.wf_scene_remove { flex: 0 0 auto; cursor: pointer; opacity: 0.6; }
+.wf_scene_remove, .wf_scene_keep { flex: 0 0 auto; cursor: pointer; opacity: 0.6; }
+.wf_scene_keep:hover { opacity: 1; }
 .wf_scene_remove:hover { opacity: 1; color: var(--fullred, #e06666); }
 .wf_scene_add_row { display: flex; gap: 6px; align-items: center; }
 .wf_scene_add_row .text_pole { flex: 1 1 auto; min-width: 0; }
@@ -3723,16 +3724,18 @@ function renderPresent() {
             });
 
         // The cycle this card shows (set below). A rename can change which npc
-        // id, and so which cycle or temporary NPC, the name resolves to: re-render
-        // only then, so a blur from the name field doesn't swallow a click elsewhere.
+        // id, and so which cycle or temporary NPC, the name resolves to, or whether
+        // they can be saved as one: re-render only then, so a blur from the name
+        // field doesn't swallow a click elsewhere.
         let shownCycle = null;
         const temp = tempNpcOf(person, scene);
+        const savable = isUnsavedExtra(person, scene);
         const $name = $('<input class="text_pole" type="text">').val(person.name)
             .on('input', function () { person.name = $(this).val(); saveSceneData(); })
             .on('change', () => {
                 const now = person.role !== 'user' ? findCycleForPerson(scene, person.name) : null;
                 const nowTemp = tempNpcOf(person, scene);
-                if (now !== shownCycle || nowTemp !== temp) renderPresent();
+                if (now !== shownCycle || nowTemp !== temp || isUnsavedExtra(person, scene) !== savable) renderPresent();
                 updateSceneExtensionPrompt();
             });
 
@@ -3740,6 +3743,10 @@ function renderPresent() {
             .on('click', () => { scene.present.splice(idx, 1); saveSceneData(); renderPresent(); });
 
         $head.append($role, $name, $remove);
+        if (savable) {
+            $remove.before($('<div class="wf_scene_keep" title="Save as temporary NPC: kept in this chat after they leave, and remembered from now on"><i class="fa-solid fa-user-plus"></i></div>')
+                .on('click', () => onSaveExtra(person)));
+        }
         if (temp) {
             $card.addClass('wf_scene_person_temp');
             $role.after($('<span class="wf_scene_temp_badge" title="Temporary NPC: exists in this chat only"></span>').text('temp'));
@@ -3869,6 +3876,12 @@ function tempNpcOf(person, scene) {
     return person && person.role !== 'user' ? findTempNpc(person.name, scene.tempNpcs, worldCastIds) : null;
 }
 
+/** Whether a person in the scene is an extra who could be saved as a temporary NPC. */
+function isUnsavedExtra(person, scene) {
+    const name = String(person.name || '').trim();
+    return !!name && person.role === 'npc' && !worldCastIds.has(name.toLowerCase()) && !tempNpcOf(person, scene);
+}
+
 /** Put somebody in the scene, unless they are there already. */
 function addToScene(scene, npc) {
     if (scene.present.some(p => tempNpcOf(p, scene) === npc)) return;
@@ -3885,10 +3898,11 @@ function onTempNpcsChanged() {
 /**
  * Add temporary NPCs to the current chat, or change one.
  * @param {object[]} items  Their fields.
- * @param {{id?: string, enter?: boolean}} [options]  `id` = whom to change; `enter` = also put them in the scene.
+ * @param {{id?: string, enter?: boolean, person?: ScenePerson}} [options]  `id` = whom to change; `enter` = also
+ *   put them in the scene; `person` = who in the scene they are, when they are new.
  * @returns {Promise<{saved: import('./temp-npcs.js').TempNpc[], problems: string[]}>}
  */
-async function storeTempNpcs(items, { id = '', enter = false } = {}) {
+async function storeTempNpcs(items, { id = '', enter = false, person: extra } = {}) {
     const chatId = getCurrentChatId();
     if (!chatId) return { saved: [], problems: ['Open a chat first.'] };
     // Names are checked against the cast as it is now.
@@ -3898,7 +3912,7 @@ async function storeTempNpcs(items, { id = '', enter = false } = {}) {
     const { npcs, userName, userAliases, ownCards } = getRosterContext();
     const soloCard = ownCards ? [] : [String(getActiveCharacter()?.name || '')];
     const taken = { npcs, userNames: [userName, ...userAliases], cardNames: ownCards ?? soloCard };
-    const inScene = scene.present.filter(p => id && tempNpcOf(p, scene)?.id === id);
+    const inScene = scene.present.filter(p => (id ? tempNpcOf(p, scene)?.id === id : p === extra));
     const saved = [];
     const problems = [];
     for (const item of items) {
@@ -3935,6 +3949,13 @@ async function onTempNpcSave() {
     const { saved, problems } = await storeTempNpcs([fields], { id: editedTempNpc, enter: !editing });
     if (saved.length) fillTempNpcForm();
     const done = saved.length ? `${editing ? 'Saved' : 'Added'} "${saved[0].name}".` : '';
+    setSceneStatus([done, ...problems].filter(Boolean).join(' '), !saved.length);
+}
+
+/** Save an extra from the scene as a temporary NPC, by name only. */
+async function onSaveExtra(person) {
+    const { saved, problems } = await storeTempNpcs([{ name: person.name }], { person });
+    const done = saved.length ? `Saved "${saved[0].name}". To describe them, edit them under Temporary NPCs.` : '';
     setSceneStatus([done, ...problems].filter(Boolean).join(' '), !saved.length);
 }
 

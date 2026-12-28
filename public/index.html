@@ -4933,6 +4933,12 @@
                                                     Alert On Overflow
                                                 </small>
                                             </label>
+                                            <label title="Send Before/After entries that are not constant at a chat depth instead. They change from turn to turn, so this keeps the start of the prompt the same and helps prompt caching." data-i18n="[title]Send Before/After entries that are not constant at a chat depth instead. They change from turn to turn, so this keeps the start of the prompt the same and helps prompt caching." class="checkbox_label flex1">
+                                                <input id="world_info_dynamic_at_depth" type="checkbox" />
+                                                <small data-i18n="Dynamic Entries at Depth" class="whitespacenowrap flex1">
+                                                    Dynamic Entries at Depth
+                                                </small>
+                                            </label>
                                             <label title="Use a small/fast model to decide which lorebook entries activate based on the chat context. Replaces keyword regex matching for selective entries; constants and decorators still apply normally." data-i18n="[title]Use a small/fast model to decide which lorebook entries activate based on the chat context. Replaces keyword regex matching for selective entries; constants and decorators still apply normally." class="checkbox_label flex1">
                                                 <input id="world_info_llm_filter_enabled" type="checkbox" />
                                                 <small data-i18n="LLM Key Filter" class="whitespacenowrap flex1">
@@ -4940,6 +4946,12 @@
                                                 </small>
                                             </label>
                                         </div>
+                                    </div>
+                                    <div id="world_info_dynamic_depth_row" class="flex-container marginTop5" title="Chat depth for the entries moved by Dynamic Entries at Depth. 0 = after the last message." data-i18n="[title]Chat depth for the entries moved by Dynamic Entries at Depth. 0 = after the last message.">
+                                        <label for="world_info_dynamic_depth" class="flexnowrap whitespacenowrap">
+                                            <span data-i18n="Dynamic entry depth">Dynamic entry depth</span>
+                                        </label>
+                                        <input id="world_info_dynamic_depth" type="number" min="0" max="100" step="1" class="text_pole textarea_compact" />
                                     </div>
                                     <div class="world_info_llm_filter_control flex-container marginTop5" title="Connection profile used by the LLM key filter. Pick a small/fast model." data-i18n="[title]Connection profile used by the LLM key filter. Pick a small/fast model.">
                                         <label for="world_info_llm_filter_profile" class="flexnowrap whitespacenowrap">

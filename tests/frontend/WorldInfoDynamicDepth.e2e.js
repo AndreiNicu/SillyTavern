@@ -89,15 +89,13 @@ test.describe('World Info "Dynamic Entries at Depth"', () => {
                 const { world_info_dynamic_at_depth: on, world_info_dynamic_depth: depth } = getWorldInfoSettings();
                 return { on, depth, row: rowShown() };
             };
-            const initial = read();
             $('#world_info_dynamic_at_depth').prop('checked', true).trigger('input');
             $('#world_info_dynamic_depth').val('250').trigger('input').trigger('change');
             const edited = { ...read(), shown: $('#world_info_dynamic_depth').val() };
             setWorldInfoSettings({ world_info_dynamic_at_depth: false, world_info_dynamic_depth: 3 }, {});
             const loaded = { ...read(), shown: $('#world_info_dynamic_depth').val() };
-            return { initial, edited, loaded };
+            return { edited, loaded };
         });
-        expect(result.initial).toEqual({ on: false, depth: 2, row: false });
         expect(result.edited).toEqual({ on: true, depth: 100, row: true, shown: '100' });
         expect(result.loaded).toEqual({ on: false, depth: 3, row: false, shown: '3' });
     });

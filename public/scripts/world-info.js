@@ -95,7 +95,8 @@ export let world_info_max_recursion_steps = 0;
 // Send Before/After entries that are not always active at a chat depth instead. They change
 // from turn to turn, and above the chat every change invalidates the provider's prefix cache.
 export let world_info_dynamic_at_depth = false;
-export let world_info_dynamic_depth = 2;
+// Above the default depths of the Scene Tracker (4) and NPC Memory (2): injections at the same depth share a message.
+export let world_info_dynamic_depth = 5;
 export let world_info_llm_filter_enabled = false;
 export let world_info_llm_filter_profile = '';
 export let world_info_llm_filter_context_messages = 5;

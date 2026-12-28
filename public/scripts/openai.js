@@ -898,6 +898,14 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
     const newChatMessage = await Message.createAsync('system', substituteParams(newChat), 'newMainChat');
     chatCompletion.reserveBudget(newChatMessage);
 
+    // Reserve budget for the extension prompts that go right before the chat messages
+    const beforeChatMessages = [];
+    for (const prompt of prompts.collection.filter(p => p.extension && p.position === BEFORE_CHAT_POSITION)) {
+        const beforeChatMessage = await Message.fromPromptAsync(prompt);
+        chatCompletion.reserveBudget(beforeChatMessage);
+        beforeChatMessages.push(beforeChatMessage);
+    }
+
     // Reserve budget for group nudge
     let groupNudgeMessage = null;
     const noGroupNudgeTypes = ['impersonate'];
@@ -1079,6 +1087,12 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
         }
     }
 
+    // Insert and free the prompts before the chat messages
+    for (const beforeChatMessage of beforeChatMessages.reverse()) {
+        chatCompletion.freeBudget(beforeChatMessage);
+        chatCompletion.insertAtStart(beforeChatMessage, 'chatHistory');
+    }
+
     // Insert and free new chat
     chatCompletion.freeBudget(newChatMessage);
     chatCompletion.insertAtStart(newChatMessage, 'chatHistory');
@@ -1138,6 +1152,9 @@ async function populateDialogueExamples(prompts, chatCompletion, messageExamples
     }
 }
 
+/** Collection position of the extension prompts that go right before the chat messages. */
+const BEFORE_CHAT_POSITION = 'beforeChat';
+
 /**
  * @param {number} position - Prompt position in the extensions object.
  * @returns {string|false} - The prompt position for prompt collection.
@@ -1149,6 +1166,10 @@ export function getPromptPosition(position) {
 
     if (position == extension_prompt_types.IN_PROMPT) {
         return 'end';
+    }
+
+    if (position == extension_prompt_types.BEFORE_CHAT) {
+        return BEFORE_CHAT_POSITION;
     }
 
     return false;
@@ -1308,6 +1329,11 @@ async function populateChatCompletion(prompts, chatCompletion, { bias, quietProm
 
     // Other relative extension prompts
     for (const prompt of prompts.collection.filter(p => p.extension && p.position)) {
+        if (prompt.position === BEFORE_CHAT_POSITION) {
+            // Added along with the chat history. Without one, falls back to the main prompt
+            if (!prompts.has('chatHistory')) await injectToMain(prompt, 'end');
+            continue;
+        }
         await injectToMain(prompt, prompt.position);
     }
 
@@ -1456,7 +1482,7 @@ async function preparePromptsForChatCompletion({ scenario, charPersonality, name
             const prompt = extensionPrompts[key];
             if (knownExtensionPrompts.includes(key)) continue;
             if (!extensionPrompts[key].value) continue;
-            if (![extension_prompt_types.BEFORE_PROMPT, extension_prompt_types.IN_PROMPT].includes(prompt.position)) continue;
+            if (![extension_prompt_types.BEFORE_PROMPT, extension_prompt_types.IN_PROMPT, extension_prompt_types.BEFORE_CHAT].includes(prompt.position)) continue;
 
             const hasFilter = typeof prompt.filter === 'function';
             if (hasFilter && !await prompt.filter()) continue;

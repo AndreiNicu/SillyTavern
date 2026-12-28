@@ -512,6 +512,8 @@ export const extension_prompt_types = {
     IN_PROMPT: 0,
     IN_CHAT: 1,
     BEFORE_PROMPT: 2,
+    /** Between the static prompts and the chat messages. In Text Completion, the same as IN_PROMPT but after it. */
+    BEFORE_CHAT: 3,
 };
 
 /**
@@ -4903,7 +4905,10 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
 
     // Collect before / after story string injections
     const beforeScenarioAnchor = await getExtensionPrompt(extension_prompt_types.BEFORE_PROMPT);
-    const afterScenarioAnchor = await getExtensionPrompt(extension_prompt_types.IN_PROMPT);
+    const afterScenarioAnchor = [
+        await getExtensionPrompt(extension_prompt_types.IN_PROMPT),
+        await getExtensionPrompt(extension_prompt_types.BEFORE_CHAT),
+    ].map(x => x.trim()).filter(x => x).join('\n');
 
     const storyStringParams = {
         description: description,
@@ -9459,7 +9464,7 @@ function select_rm_characters() {
  * Sets a prompt injection to insert custom text into any outgoing prompt. For use in UI extensions.
  * @param {string} key Prompt injection id.
  * @param {string} value Prompt injection value.
- * @param {number} position Insertion position. 0 is after story string, 1 is in-chat with custom depth.
+ * @param {number} position Insertion position (see `extension_prompt_types`). 0 is after story string, 1 is in-chat with custom depth, 3 is right before the chat messages.
  * @param {number} depth Insertion depth. 0 represets the last message in context. Expected values up to MAX_INJECTION_DEPTH.
  * @param {number} role Extension prompt role. Defaults to SYSTEM.
  * @param {boolean} scan Should the prompt be included in the world info scan.

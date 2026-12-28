@@ -20,7 +20,7 @@ import { loadIndex } from './manifest-reader.js';
 import { resolvePresence } from './resolver.js';
 import { resolveNameToId, hasTag } from './turntag.js';
 import { ensureRecord, save as saveStore, allRecords, getRecord, bumpPending, resetPending, pendingCount, clearAll, getCompress } from './store.js';
-import { buildInjectionText, applyInjection, clearInjection } from './injector.js';
+import { buildInjectionParts, applyInjection, clearInjection, setGenerationType } from './injector.js';
 import { mergeTempNpcs } from './temp-npcs.js';
 import { captureFromMessage, commitCaptured, forgetCapture } from './capture.js';
 import { runBatchSummary } from './summarize.js';
@@ -158,11 +158,12 @@ async function onWorldInfoActivated(activatedEntries) {
         const ctx = getContext();
         const personaName = ctx?.name1 || index.personas?.user?.name || '';
         const queryText = recentQueryText(ctx);
-        injected = buildInjectionText(candidates, index, settings(), getRecord, {
+        const parts = buildInjectionParts(candidates, index, settings(), getRecord, {
             sceneId: presence.sceneId, personaName, queryText,
             inSceneIds: useScene ? sceneIds : null,
         });
-        await applyInjection(injected, settings()); // '' clears
+        await applyInjection(parts, settings()); // '' clears
+        injected = [parts.memory, parts.tag].filter(Boolean).join('\n\n');
     } else {
         await clearInjection();
     }
@@ -306,6 +307,7 @@ function dropsLeaked() {
  * in manifest.json): after the user's message is sent, before World Info is read.
  */
 globalThis.npcMemory_interceptGeneration = async function (messages, _contextSize, _abort, type) {
+    setGenerationType(type);
     if (dropsLeaked()) {
         const removed = dropLeakedReplies(messages, type);
         if (removed) console.info(`${LOG} left ${removed} message(s) of leaked model reasoning out of the prompt.`);
@@ -615,6 +617,8 @@ export async function init() {
     registerSlashCommand();
 
     eventSource.on(event_types.CHAT_CHANGED, onChatChanged);
+    // Dry runs (token counts) skip the interceptor, which would leave the type of the last real generation.
+    eventSource.on(event_types.GENERATION_STARTED, (type, _params, dryRun) => { if (dryRun) setGenerationType(type); });
     eventSource.on(event_types.WORLD_INFO_ACTIVATED, onWorldInfoActivated);
     eventSource.on(event_types.MESSAGE_SENT, onMessageSent);
     eventSource.on(event_types.MESSAGE_SWIPED, onMessageSwiped);

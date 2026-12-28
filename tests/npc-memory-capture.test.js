@@ -6,7 +6,7 @@ jest.unstable_mockModule('../public/scripts/extensions.js', () => ({ saveMetadat
 
 const { captureFromMessage, commitCaptured, forgetCapture } = await import('../public/scripts/extensions/npc-memory/capture.js');
 const store = await import('../public/scripts/extensions/npc-memory/store.js');
-const { buildInjectionText } = await import('../public/scripts/extensions/npc-memory/injector.js');
+const { buildInjectionParts } = await import('../public/scripts/extensions/npc-memory/injector.js');
 const { buildIndexFromEntries } = await import('../public/scripts/extensions/npc-memory/manifest-reader.js');
 
 jest.spyOn(console, 'info').mockImplementation(() => {});
@@ -223,7 +223,7 @@ describe('swipes', () => {
 
 describe('the turn-tag instruction', () => {
     const build = (npcIds, inScene, settings = {}, index = manifest) =>
-        buildInjectionText(npcIds, index, settings, undefined, { inSceneIds: inScene && new Set(inScene) });
+        buildInjectionParts(npcIds, index, settings, undefined, { inSceneIds: inScene && new Set(inScene) }).tag;
     test('offers the full roster, with the scene as a hint', () => {
         const text = build(['anna_johansson'], ['anna_johansson']);
         expect(text).toContain(`Valid NPC ids: ${IDS}.`);
@@ -237,6 +237,12 @@ describe('the turn-tag instruction', () => {
         const text = build([], null);
         expect(text).toContain(`Valid NPC ids: ${IDS}.`);
         expect(text).not.toContain('Last known');
+    });
+    test('is separate from the memory block', () => {
+        const { memory, tag } = buildInjectionParts(['anna_johansson'], manifest, { announcePresence: true }, undefined, { inSceneIds: new Set(['anna_johansson']) });
+        expect(memory).toBe('[NPC Memory]\nPresent: Anna Johansson.');
+        expect(tag).toContain('<!--npcmem:');
+        expect(buildInjectionParts([], manifest, {}).memory).toBe('');
     });
     test('is left out when switched off or when there is no roster', () => {
         expect(build([], null, { emitTag: false })).toBe('');

@@ -2,7 +2,7 @@ import { Fuse } from '../lib.js';
 
 import { saveSettings, substituteParams, getRequestHeaders, chat_metadata, this_chid, characters, saveCharacterDebounced, menu_type, eventSource, event_types, getExtensionPromptByName, saveMetadata, getCurrentChatId, extension_prompt_roles, create_save, createOrEditCharacter, name1, baseChatReplace, getOneCharacter, select_selected_character } from '../script.js';
 import { download, debounce, initScrollHeight, resetScrollHeight, parseJsonFile, extractDataFromPng, getFileBuffer, getCharaFilename, getSortableDelay, escapeRegex, PAGINATION_TEMPLATE, navigation_option, waitUntilCondition, isTrueBoolean, setValueByPath, flashHighlight, select2ModifyOptions, getSelect2OptionId, dynamicSelect2DataViaAjax, highlightRegex, select2ChoiceClickSubscribe, isFalseBoolean, getSanitizedFilename, checkOverwriteExistingData, getStringHash, parseStringArray, cancelDebounce, findChar, onlyUnique, equalsIgnoreCaseAndAccents, uuidv4, normalizeArray, getUniqueName, logSlashCommandWarn, addLongPressEvent, escapeHtml, setInfoBlock, clearInfoBlock } from './utils.js';
-import { expandKeys, hasKeyEvidence, parseFilterReply, renderCandidates, shortlistCandidates, world_info_logic } from './world-info-llm-filter.js';
+import { expandKeys, hasKeyEvidence, isRuledOut, parseFilterReply, renderCandidates, shortlistCandidates, world_info_logic } from './world-info-llm-filter.js';
 import { extension_settings, getContext } from './extensions.js';
 import { NOTE_MODULE_NAME, metadata_keys, shouldWIAddPrompt } from './authors-note.js';
 import { isMobile } from './RossAscends-mods.js';
@@ -5222,6 +5222,19 @@ function clampForFilterPrompt(text, max) {
 }
 
 /**
+ * Fill in the user and character names. Other macros stay as written: running those of entries
+ * that may never activate could change variables.
+ * @param {string} text
+ * @returns {string}
+ */
+function expandNamesForFilterPrompt(text) {
+    const { name1: user, name2: char } = getContext();
+    return String(text ?? '')
+        .replace(/\{\{user\}\}|<USER>/gi, () => user || 'User')
+        .replace(/\{\{char\}\}|<(?:BOT|CHAR)>/gi, () => char || 'Character');
+}
+
+/**
  * Assemble a compact "scene context" block for the LLM key filter: the user
  * persona, the active character (or group cast), and — when the world-forge
  * Scene Tracker is in use — the current location and present cast. This lets the
@@ -5265,11 +5278,12 @@ function buildLlmFilterSceneContext(candidates, globalScanData, injected) {
         if (char) {
             const name = String(char.name || '').trim();
             if (name) lines.push(`Active character: ${name}.`);
-            const desc = clamp(char.description);
+            // The scan's own fields first: they include this chat's overrides, such as its scenario.
+            const desc = clamp(globalScanData.characterDescription || char.description);
             if (desc) lines.push(`Character description: ${desc}`);
-            const personality = clamp(char.personality);
+            const personality = clamp(globalScanData.characterPersonality || char.personality);
             if (personality) lines.push(`Character personality: ${personality}`);
-            const scenario = clamp(char.scenario);
+            const scenario = clamp(globalScanData.scenario || char.scenario);
             if (scenario) lines.push(`Scenario: ${scenario}`);
         }
     }
@@ -5319,8 +5333,9 @@ function buildLlmFilterSceneContext(candidates, globalScanData, injected) {
  * recent chat, and activate the chosen ones in the scan's buffer.
  *
  * The model only decides about entries it can judge. Keyword matching still decides for entries
- * cut by the shortlist, and for those whose keywords appear only in text the model isn't shown
- * (an older message within the entry's scan depth, or a part cut off by the field limit).
+ * cut by the shortlist, and for those whose keywords, or the ones that rule them out, appear only
+ * in text the model isn't shown (an older message within the entry's scan depth, or a part cut off
+ * by the field limit).
  * @param {object[]} sortedEntries All eligible entries from getSortedEntries()
  * @param {string[]} chat The chat array passed to checkWorldInfo (most-recent-first)
  * @param {object} scan State of the current scan
@@ -5328,11 +5343,11 @@ function buildLlmFilterSceneContext(candidates, globalScanData, injected) {
  * @param {WorldInfoTimedEffects} scan.timedEffects
  * @param {WIGlobalScanData} scan.globalScanData
  * @param {string[]} scan.injected Extension prompts added to the buffer, without the Author's Note
- * @returns {Promise<{ kept: number, total: number, rejected: Set<string> }>} Counts for logging, and the keys of the entries the model left out
+ * @returns {Promise<{ kept: number, total: number, rejected: Set<string>, seen: Set<string> }>} Counts for logging, the keys of the entries the model left out, and which of those had their keywords in the messages it read
  */
 async function applyLlmKeyFilter(sortedEntries, chat, { buffer, timedEffects, globalScanData, injected }) {
     const eligible = getLlmFilterCandidates(sortedEntries, buffer, timedEffects, globalScanData.trigger);
-    if (eligible.length === 0) return { kept: 0, total: 0, rejected: new Set() };
+    if (eligible.length === 0) return { kept: 0, total: 0, rejected: new Set(), seen: new Set() };
 
     const lastN = Math.max(1, Math.min(50, Number(world_info_llm_filter_context_messages) || 5));
     const recent = (Array.isArray(chat) ? chat.slice(0, lastN) : []).reverse(); // chronological order for the prompt
@@ -5341,12 +5356,16 @@ async function applyLlmKeyFilter(sortedEntries, chat, { buffer, timedEffects, gl
     const authorsNote = shouldWIAddPrompt ? substituteParams(String(getContext().extensionPrompts[NOTE_MODULE_NAME]?.value ?? '')).trim() : '';
     const sceneContext = world_info_llm_filter_scene_context ? buildLlmFilterSceneContext(eligible, globalScanData, injected) : '';
 
-    const visibleText = [recent.join('\n'), authorsNote, sceneContext].join('\n');
+    const recentText = recent.join('\n');
+    const visibleText = [recentText, authorsNote, sceneContext].join('\n');
+    const hasEvidence = (entry, text) => hasKeyEvidence(entry, key => buffer.matchKeys(text, key, entry), substituteParams);
+    const ruledOut = (entry, text) => isRuledOut(entry, key => buffer.matchKeys(text, key, entry), substituteParams);
     const candidates = eligible.filter(entry => {
-        const hasEvidence = text => hasKeyEvidence(entry, key => buffer.matchKeys(text, key, entry), substituteParams);
-        return hasEvidence(visibleText) || !hasEvidence(buffer.get(entry, scan_state.INITIAL));
+        const scannedText = buffer.get(entry, scan_state.INITIAL);
+        if (ruledOut(entry, scannedText) && !ruledOut(entry, visibleText)) return false;
+        return hasEvidence(entry, visibleText) || !hasEvidence(entry, scannedText);
     });
-    if (candidates.length === 0) return { kept: 0, total: 0, rejected: new Set() };
+    if (candidates.length === 0) return { kept: 0, total: 0, rejected: new Set(), seen: new Set() };
 
     // Bounds the prompt on large worlds. 0 = no cap.
     const shortlistCap = world_info_llm_filter_shortlist_enabled ? (Number(world_info_llm_filter_max_candidates) || 0) : 0;
@@ -5354,7 +5373,8 @@ async function applyLlmKeyFilter(sortedEntries, chat, { buffer, timedEffects, gl
 
     const candidateLines = renderCandidates(filtered, {
         expand: substituteParams,
-        getSnippet: entry => world_info_llm_filter_include_content ? clampForFilterPrompt(entry.content, world_info_llm_filter_content_snippet_max) : '',
+        expandTitle: expandNamesForFilterPrompt,
+        getSnippet: entry => world_info_llm_filter_include_content ? clampForFilterPrompt(expandNamesForFilterPrompt(entry.content), world_info_llm_filter_content_snippet_max) : '',
     });
 
     const systemPrompt = String(world_info_llm_filter_system_prompt || '').trim() || DEFAULT_LLM_FILTER_PROMPT;
@@ -5416,21 +5436,22 @@ async function applyLlmKeyFilter(sortedEntries, chat, { buffer, timedEffects, gl
         throw new Error(`Could not parse LLM filter response. ${error}`);
     }
 
-    const rejected = new Set(filtered.map(entry => `${entry.world}.${entry.uid}`));
-    for (const i of indices) {
-        buffer.activate(filtered[i]);
-        rejected.delete(`${filtered[i].world}.${filtered[i].uid}`);
-    }
+    const picked = new Set(indices);
+    const left = filtered.filter((_, i) => !picked.has(i));
+    const keysOf = entries => new Set(entries.map(entry => `${entry.world}.${entry.uid}`));
+    const rejected = keysOf(left);
+    const seen = keysOf(left.filter(entry => hasEvidence(entry, recentText)));
+    indices.forEach(i => buffer.activate(filtered[i]));
 
     report(content, null, {
         indices,
         kept: indices.map(i => filtered[i]?.comment || filtered[i]?.key?.[0] || `entry ${filtered[i]?.uid}`),
     });
 
-    return { kept: indices.length, total: filtered.length, rejected };
+    return { kept: indices.length, total: filtered.length, rejected, seen };
 }
 
-/** Whether the user was told that the LLM filter is on without a profile. */
+/** Whether the user was told that the LLM filter is on without a profile. Reset once it has one. */
 let llmFilterProfileWarned = false;
 
 function warnLlmFilterWithoutProfile() {
@@ -5530,7 +5551,7 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
     // LLM key filter: if enabled, a small model takes over the first pass for the entries it is
     // shown. The ones it picks are activated like external activations. The ones it leaves out
     // can't activate by keywords in that pass, and if they would have, they stay out for the whole
-    // scan. The rest of the scan (constants, timed effects, groups, recursion, min activations)
+    // scan. Min activations can't bring them back for messages the model read either. The rest of the scan (constants, timed effects, groups, recursion, min activations)
     // works as usual.
     // Skip the LLM filter for "quiet" generations (summarization, vector embeddings,
     // expression classifier, and other background tasks that don't produce visible
@@ -5539,6 +5560,8 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
     const isQuietTrigger = globalScanData?.trigger === 'quiet';
     /** @type {Set<string>} Entries the LLM left out */
     let llmRejected = new Set();
+    /** @type {Set<string>} Those of them with their keywords in the messages the LLM read */
+    let llmRejectedSeen = new Set();
     /** @type {Set<string>} Entries the LLM left out although their keywords matched */
     const llmVetoed = new Set();
 
@@ -5547,9 +5570,11 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
     } else if (world_info_llm_filter_enabled && !isDryRun && !world_info_llm_filter_profile) {
         warnLlmFilterWithoutProfile();
     } else if (world_info_llm_filter_enabled && !isDryRun) {
+        llmFilterProfileWarned = false;
         try {
             const result = await applyLlmKeyFilter(sortedEntries, chat, { buffer, timedEffects, globalScanData, injected });
             llmRejected = result.rejected;
+            llmRejectedSeen = result.seen;
             buffer.allowRecursionWithoutChat();
             console.debug(`[WI] LLM filter kept ${result.kept}/${result.total} candidates.`);
         } catch (error) {
@@ -5703,9 +5728,10 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
                 continue;
             }
 
-            /** Activates the entry for its keywords, unless the LLM filter left it out in this pass. */
+            /** Activates the entry for its keywords, unless the LLM filter already judged them. */
             function activateByKeywords() {
-                if (scanState === scan_state.INITIAL && llmRejected.has(entryKey)) {
+                const judged = scanState === scan_state.INITIAL ? llmRejected : scanState === scan_state.MIN_ACTIVATIONS ? llmRejectedSeen : null;
+                if (judged?.has(entryKey)) {
                     log('keywords matched, but left out by LLM filter');
                     llmVetoed.add(entryKey);
                     return;

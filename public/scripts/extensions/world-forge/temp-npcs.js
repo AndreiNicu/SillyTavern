@@ -7,6 +7,7 @@
  */
 
 import { slugify } from '../npc-memory/ids.js';
+import { detectActorsInText } from '../npc-memory/turntag.js';
 
 /** Longest text per field, so a profile stays lighter than a lorebook entry. */
 export const TEMP_NPC_LIMITS = { name: 60, age: 30, roleHint: 60, personality: 180, voice: 160, ideas: 220 };
@@ -25,6 +26,7 @@ const GENERIC_NAMES = ['user', 'you', 'char', '{{user}}', '{{char}}'];
  * @property {string} personality
  * @property {string} voice  How they talk.
  * @property {string} ideas
+ * @property {true} [inCast]  Part of the cast: the model also gets the profile when they are only mentioned.
  */
 /**
  * @typedef {object} TakenNames  Names a temporary NPC cannot have.
@@ -97,6 +99,7 @@ export function normalizeTempNpcs(list) {
         const id = fields?.name ? slugify(npc.id) || newId(fields.name, before) : '';
         if (!fields || !id || i >= MAX_TEMP_NPCS || before.some(t => t.id === id)) { list.splice(i--, 1); continue; }
         Object.assign(npc, fields, { id });
+        if (npc.inCast !== true) delete npc.inCast;
     }
 }
 
@@ -168,6 +171,9 @@ export function saveTempNpc(list, raw, taken, id = '') {
     fields.aliases = fields.aliases.filter(a => !refused.includes(a));
 
     const npc = Object.assign(existing ?? { id: newcomer }, fields);
+    // Left out by the form and by imports, which keeps it as it is.
+    if (raw?.inCast === true) npc.inCast = true;
+    else if (raw?.inCast === false) delete npc.inCast;
     if (!existing) list.push(npc);
     return { npc, notes };
 }
@@ -298,6 +304,21 @@ export function suggestedFields(known, reply) {
         .filter(([, text]) => text));
 }
 
+/** One prompt line per NPC who has a profile. */
+function profileLines(npcs) {
+    const lines = [];
+    for (const npc of npcs) {
+        const who = [npc.roleHint, npc.age && `age ${npc.age}`].filter(Boolean).join(', ');
+        const about = [
+            npc.personality && `Personality: ${npc.personality}`,
+            npc.voice && `Voice: ${npc.voice}`,
+            npc.ideas && `Ideas: ${npc.ideas}`,
+        ].filter(Boolean).join('; ');
+        if (about || who) lines.push(`- ${npc.name}${who ? ` (${who})` : ''}${about ? `: ${about}` : ''}`);
+    }
+    return lines;
+}
+
 /**
  * Prompt lines with the profiles of the temporary NPCs among the given people.
  * @param {{name: string}[]} people  Who is in the scene.
@@ -307,15 +328,41 @@ export function suggestedFields(known, reply) {
  */
 export function tempNpcLines(people, list, castIds) {
     const here = new Set(people.map(p => findTempNpc(p.name, list, castIds)).filter(Boolean));
-    const lines = [];
-    for (const npc of here) {
-        const who = [npc.roleHint, npc.age && `age ${npc.age}`].filter(Boolean).join(', ');
-        const about = [
-            npc.personality && `Personality: ${npc.personality}`,
-            npc.voice && `Voice: ${npc.voice}`,
-            npc.ideas && `Ideas: ${npc.ideas}`,
-        ].filter(Boolean).join('; ');
-        if (about || who) lines.push(`- ${npc.name}${who ? ` (${who})` : ''}${about ? `: ${about}` : ''}`);
-    }
+    const lines = profileLines(here);
     return lines.length ? ['Supporting characters (minor roles, lighter than the main cast):', ...lines] : [];
+}
+
+/**
+ * The prompt block with the profiles of the cast's temporary NPCs who are named
+ * in the text but not in the scene. Names count as in `findTempNpc`, and the
+ * player's never stand for an NPC.
+ * @param {string} text  From npc-memory's `mentionText`.
+ * @param {TempNpc[]} list
+ * @param {object} context
+ * @param {{name: string}[]} context.people  Who is in the scene, without the player.
+ * @param {{id: string, displayName: string, aliases: string[]}[]} context.npcs  The world's cast.
+ * @param {Map<string, string>} context.castIds  From `buildCastIds(npcs)`.
+ * @param {(string|undefined)[]} context.userNames
+ * @returns {string} '' when there is nobody to describe.
+ */
+export function mentionedTempNpcBlock(text, list, { people, npcs, castIds, userNames }) {
+    const here = new Set(people.map(p => findTempNpc(p.name, list, castIds)));
+    const candidates = list.filter(t => t.inCast && !here.has(t));
+    if (!candidates.length) return '';
+    const players = new Set(userNames.map(nameKey));
+    const isTheirs = (name, npc) => findTempNpc(name, list, castIds) === npc && !players.has(nameKey(name));
+    // Everybody takes part in the search, so that "Marta" in "Marta Lund" is not read as another Marta.
+    const byId = new Map(npcs.map(r => [`cast:${r.id}`, { ...r, id: `cast:${r.id}` }]));
+    for (const npc of list) {
+        byId.set(npc.id, { id: npc.id, aliases: [npc.name, ...npc.aliases].filter(name => isTheirs(name, npc)) });
+    }
+    const named = new Set(detectActorsInText(text, /** @type {any} */ ({ byId }), null, userNames.map(oneLine)));
+    const lines = profileLines(candidates.filter(t => named.has(t.id)));
+    if (!lines.length) return '';
+    return [
+        '<mentioned_characters>',
+        'Supporting characters who were mentioned but are not in the scene. Use this when others speak or think of them, or reach them from afar. Do not write them as present unless the story brings them in:',
+        ...lines,
+        '</mentioned_characters>',
+    ].join('\n');
 }

@@ -15,13 +15,14 @@
 import { eventSource, event_types, is_send_press, saveSettingsDebounced } from '../../../script.js';
 import { extension_settings, getContext, renderExtensionTemplateAsync } from '../../extensions.js';
 import { callGenericPopup, POPUP_TYPE } from '../../popup.js';
+import { world_info_depth } from '../../world-info.js';
 
 import { loadIndex } from './manifest-reader.js';
 import { resolvePresence } from './resolver.js';
-import { resolveNameToId, hasTag } from './turntag.js';
+import { detectActorsInText, resolveNameToId, hasTag } from './turntag.js';
 import { ensureRecord, save as saveStore, allRecords, getRecord, bumpPending, resetPending, pendingCount, clearAll, getCompress } from './store.js';
 import { buildInjectionParts, applyInjection, clearInjection, setGenerationType } from './injector.js';
-import { mergeTempNpcs } from './temp-npcs.js';
+import { mentionText, mergeTempNpcs } from './temp-npcs.js';
 import { captureFromMessage, commitCaptured, forgetCapture } from './capture.js';
 import { runBatchSummary } from './summarize.js';
 import { dropLeakedReplies, isEmptyReply, isLeakedReply } from './reasoning.js';
@@ -113,6 +114,16 @@ function syncTempNpcs() {
     if (leftOut.length) dlog('temporary NPCs left out, their name or id is taken:', leftOut);
 }
 
+/** What the prompt being built says last (`mentionText`), kept from the interceptor for WORLD_INFO_ACTIVATED. */
+let lastMentionText = '';
+
+/** Ids of the temporary NPCs in the cast whom the last messages name. */
+function mentionedTempIds() {
+    const user = index.personas?.user;
+    const personaNames = [getContext()?.name1, user?.name, ...(user?.aliases ?? [])].filter(Boolean);
+    return detectActorsInText(lastMentionText, index, null, personaNames).filter(id => index.byId.get(id).inCast);
+}
+
 /** Make sure the index is loaded and knows this chat's temporary NPCs. */
 async function readyIndex() {
     if (index) syncTempNpcs();
@@ -143,9 +154,10 @@ async function onWorldInfoActivated(activatedEntries) {
     // Candidates = in-scene NPCs, also when their keywords didn't fire this turn,
     // then the activated (mentioned/relevant) ones. In this order, so `maxNpcs`
     // cuts those who are only mentioned. Temporary NPCs have no lorebook entry to
-    // activate, so the roster always counts for them.
+    // activate, so the roster always counts for them, and those in the cast also
+    // count when they are named.
     const inScene = [...(rosterIds ?? [])].filter(id => index.byId.has(id) && (useScene || index.byId.get(id).temporary));
-    const candidates = [...new Set([...inScene, ...presence.npcIds])];
+    const candidates = [...new Set([...inScene, ...mentionedTempIds(), ...presence.npcIds])];
 
     let injected = '';
     if (candidates.length > 0) {
@@ -313,6 +325,7 @@ globalThis.npcMemory_interceptGeneration = async function (messages, _contextSiz
         if (removed) console.info(`${LOG} left ${removed} message(s) of leaked model reasoning out of the prompt.`);
     }
     // Otherwise a turn that activates no entry would keep the last turn's memory block.
+    lastMentionText = mentionText(messages, world_info_depth);
     if (settings() && type !== 'quiet') await onWorldInfoActivated([]);
 };
 

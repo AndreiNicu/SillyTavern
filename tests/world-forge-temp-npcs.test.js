@@ -1,5 +1,5 @@
 import { describe, test, expect } from '@jest/globals';
-import { MAX_TEMP_NPCS, TEMP_NPC_LIMITS, findTempNpc, hasFieldsToSuggest, normalizeTempNpcs, parseTempNpcImport, saveTempNpc, savedTempNpc, suggestedFields, tempNpcLines, tempNpcSuggestPrompt } from '../public/scripts/extensions/world-forge/temp-npcs.js';
+import { MAX_TEMP_NPCS, TEMP_NPC_LIMITS, findTempNpc, hasFieldsToSuggest, mentionedTempNpcBlock, normalizeTempNpcs, parseTempNpcImport, saveTempNpc, savedTempNpc, suggestedFields, tempNpcLines, tempNpcSuggestPrompt } from '../public/scripts/extensions/world-forge/temp-npcs.js';
 import { buildCastIds } from '../public/scripts/extensions/world-forge/scene-roster.js';
 import { mergeTempNpcs } from '../public/scripts/extensions/npc-memory/temp-npcs.js';
 
@@ -143,6 +143,44 @@ test('tempNpcLines describes only people in the scene, once', () => {
     expect(tempNpcLines([{ name: 'Marta' }, { name: 'Marta Kowalski' }], list).slice(1))
         .toEqual(['- Marta Kowalski (building inspector, age 54): Personality: blunt; Voice: short sentences; Ideas: see the boiler']);
     expect(tempNpcLines([{ name: 'Ida' }], list).slice(1)).toEqual(['- Ida (age 61)']);
+});
+
+describe('mentionedTempNpcBlock', () => {
+    const cast = [...npcs, { id: 'marta_lund', displayName: 'Marta Lund', aliases: [] }];
+    const context = { people: [], npcs: cast, castIds: buildCastIds(cast), userNames: ['Tom', undefined] };
+    const { list } = save({ ...marta, inCast: true }, { name: 'Pete', ideas: 'sleep' }, { name: 'Carl', inCast: true });
+    const block = (text, more = {}, npcList = list) => mentionedTempNpcBlock(text, npcList, { ...context, ...more });
+
+    test('describes those in the cast whom the text names', () => {
+        for (const text of ['I should call Marta.', 'marta kowalski?', 'Marta\'s boiler']) expect(block(text)).toContain('- Marta Kowalski (building inspector');
+        expect(block('Marta and Pete left.')).not.toContain('Pete');
+        expect(block('Martana waves.')).toBe('');
+        expect(block('')).toBe('');
+    });
+    test('says nothing about somebody without a profile or already in the scene', () => {
+        expect(block('Where is Carl?')).toBe('');
+        expect(block('Marta nods.', { people: [{ name: 'Marta' }] })).toBe('');
+    });
+    test('names of the cast and the player are theirs', () => {
+        expect(block('Marta Lund is here.')).toBe('');
+        const [anna] = save({ name: 'Anna K', roleHint: 'cook', inCast: true }).list;
+        anna.aliases = ['Anna'];
+        expect(block('Anna nods.', {}, [anna])).toBe('');
+        expect(block('Marta waves.', { userNames: ['Marta'] })).toBe('');
+    });
+    test('an alias two temporary NPCs share names nobody', () => {
+        const guards = save({ name: 'Pete', roleHint: 'x', aliases: ['the guard'], inCast: true }, { name: 'Carl', aliases: ['the guard'] }).list;
+        expect(block('Ask the guard.', {}, guards)).toBe('');
+        expect(block('Ask Pete.', {}, guards)).toContain('Pete');
+    });
+    test('the place in the cast survives an edit and a reload, and can be taken back', () => {
+        const people = save({ ...marta, inCast: true }).list;
+        saveTempNpc(people, { ...marta, age: '55' }, taken, 'marta_kowalski');
+        normalizeTempNpcs(people);
+        expect(people[0]).toMatchObject({ age: '55', inCast: true });
+        saveTempNpc(people, { ...marta, inCast: false }, taken, 'marta_kowalski');
+        expect(people[0]).not.toHaveProperty('inCast');
+    });
 });
 
 describe('profile suggestions', () => {

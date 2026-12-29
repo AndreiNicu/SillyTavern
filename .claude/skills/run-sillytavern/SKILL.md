@@ -124,9 +124,8 @@ workers at once saturated a 16-thread machine.
   hooked up and `/go` does nothing. The driver clicks it and waits for `APP_READY`.
 - **Side-LLM features need a Connection Profile**, not just a connected API. Scene
   scan and Key Moments use the one under World Info -> LLM Filter; without it they
-  only show a status line. That dropdown does not list newly created profiles
-  until rebuilt, and setting it to a missing option silently selects nothing.
-  `mock` handles both.
+  only show a status line. Setting that dropdown to a missing option silently
+  selects nothing. `mock` creates the profile and selects it.
 - **The Scene Tracker covers the Send button** at 1400x900. `send` presses Enter.
 - **The Scene Tracker auto-scans every 3 AI messages** by default, so side requests
   can appear unprompted. The mock keeps separate queues so a scan cannot eat a

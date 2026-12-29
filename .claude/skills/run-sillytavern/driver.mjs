@@ -63,14 +63,15 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
 // separate queues: a background auto-scan would otherwise eat a queued chat reply.
 // Side calls are recognisable as a single user message, except npc-memory without a
 // summary profile: that goes through generateRaw() as [system, user], and is known by
-// the system prompt in npc-memory/summarize.js (requestLLM).
+// the system prompt in npc-memory/summarize.js (requestLLM). The WI filter also sends
+// [system, user], known by its default system prompt in world-info.js.
 const requests = { main: [], side: [] };
 const replies = { main: [], side: [] };
-const MEMORY_SYSTEM = /^You write terse, factual memory notes\b/;
+const SIDE_SYSTEM = /^You (?:write terse, factual memory notes|are a relevance filter for roleplay world info)\b/;
 const kindOf = ({ messages: m = [] }) => {
     const single = m.length === 1 && m[0].role === 'user';
-    const memory = m.length === 2 && m[0].role === 'system' && MEMORY_SYSTEM.test(m[0].content);
-    return single || memory ? 'side' : 'main';
+    const known = m.length === 2 && m[0].role === 'system' && SIDE_SYSTEM.test(m[0].content);
+    return single || known ? 'side' : 'main';
 };
 const SIDE_DEFAULT = '{}';
 const DEFAULT_REPLY = 'Mock reply: the fire crackles and nobody says anything for a while.';
@@ -257,11 +258,7 @@ const commands = {
                 await ctx.eventSource.emit(ctx.eventTypes.CONNECTION_PROFILE_CREATED, profile);
             }
             cm.profiles.find(p => p.id === 'driver-mock')['api-url'] = url;
-            // That dropdown only rebuilds when the filter toggle fires; without the
-            // option present, .val() silently selects nothing.
-            const $filter = $('#world_info_llm_filter_profile');
-            if (!$filter.find('option[value="driver-mock"]').length) $filter.append(new Option('Driver mock', 'driver-mock'));
-            set($filter, 'driver-mock');
+            set('#world_info_llm_filter_profile', 'driver-mock');
             const wi = await import('./scripts/world-info.js');
             if (wi.world_info_llm_filter_profile !== 'driver-mock') throw new Error('side-LLM profile was not applied');
         }, MOCK_URL);

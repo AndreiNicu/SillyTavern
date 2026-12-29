@@ -1,0 +1,119 @@
+import { describe, expect, test } from '@jest/globals';
+import { hasKeyEvidence, parseFilterReply, renderCandidates, shortlistCandidates, world_info_logic } from '../public/scripts/world-info-llm-filter.js';
+
+const { NOT_ANY, AND_ALL } = world_info_logic;
+const expand = key => key.replaceAll('{{user}}', 'Robin');
+const parseRegex = key => {
+    const match = key.match(/^\/(.+)\/([a-z]*)$/);
+    return match ? new RegExp(match[1], match[2]) : null;
+};
+
+describe('parseFilterReply', () => {
+    const indices = (text, count = 3) => parseFilterReply(text, count).indices;
+
+    const readable = [
+        ['[0, 2]', [0, 2]],
+        ['[]', []],
+        ['["1", 1, 2.5, 9]', [1]],
+        ['{"indices": [1, 2]}', [1, 2]],
+        ['1, 2', [1, 2]],
+        ['Here you go: [1]', [1]],
+        ['<think>[0] fits, so does [1]</think>[2]', [2]],
+        ['<think>Checking relevance for stallion...\n[0]', [0]],
+        ['Draft: [0, 1]\n\n[1]', [1]],
+        ['First [0], then:\n**Final answer:** [1, 2]', [1, 2]],
+    ];
+    for (const [text, expected] of readable) {
+        test(`reads ${JSON.stringify(text)}`, () => {
+            expect(indices(text)).toEqual(expected);
+        });
+    }
+
+    const unreadable = [
+        ['no usable value', '["Anna"]'],
+        ['only out-of-range numbers', '[99]'],
+        ['values that merely convert to numbers', '[null, false, "", true]'],
+        ['a cut-off list', '[0, 1, 2'],
+        ['numbers in prose', 'None of the 1 entries match.'],
+        ['a list of exclusions', 'Keep [0], do not include [1]'],
+        ['an exclusion list on its own line', 'Include: [0]\nExclude: [1]'],
+        ['an empty reply', ''],
+        ['unfinished reasoning', '<think>Maybe [0, 1'],
+    ];
+    for (const [name, text] of unreadable) {
+        test(`rejects ${name}`, () => {
+            const result = parseFilterReply(text, 3);
+            expect(result.indices).toBeNull();
+            expect(result.error).toBeTruthy();
+        });
+    }
+});
+
+describe('shortlistCandidates', () => {
+    const pick = (entries, text, cap) => shortlistCandidates(entries, () => text, cap, { expand, parseRegex }).map(e => e.comment);
+
+    test('a primary key outranks any number of secondary keys', () => {
+        const noise = { key: ['zzz'], keysecondary: ['kiss', 'moan', 'touch', 'skin'] };
+        const entries = [{ comment: 'A', ...noise }, { comment: 'B', ...noise }, { comment: 'Anna', key: ['Anna'] }];
+        expect(pick(entries, 'Anna: kiss, moan, touch, skin', 2)).toEqual(['A', 'Anna']);
+    });
+
+    test('a whole word outranks a match inside a longer word', () => {
+        const entries = [{ comment: 'Mom', key: ['mom'] }, { comment: 'Rent', key: ['rent'] }];
+        expect(pick(entries, 'Wait a moment, the rent is due', 1)).toEqual(['Rent']);
+    });
+
+    test('inflections of one word count once', () => {
+        const entries = [
+            { comment: 'Kiss', key: ['x'], keysecondary: ['kiss', 'kissed', 'kissing'] },
+            { comment: 'Two', key: ['x'], keysecondary: ['lake', 'boat'] },
+        ];
+        expect(pick(entries, 'kissed, kissing by the lake in a boat', 1)).toEqual(['Two']);
+    });
+
+    test('macro keys, regex keys and curly apostrophes match', () => {
+        const filler = { comment: 'Filler', key: ['nothing'] };
+        for (const [key, text] of [['{{user}}', 'Robin waves'], ['/dragon\\w*/i', 'Dragons!'], ['mayor\'s wife', 'the mayor’s wife']]) {
+            expect(pick([filler, { comment: 'Hit', key: [key] }], text, 1)).toEqual(['Hit']);
+        }
+    });
+
+    test('keeps everything without a cap, and the original order with one', () => {
+        const entries = [{ comment: 'A', key: ['a1'] }, { comment: 'B', key: ['b1'] }, { comment: 'C', key: ['c1'] }];
+        expect(pick(entries, '', 0)).toEqual(['A', 'B', 'C']);
+        expect(pick(entries, 'c1 b1', 2)).toEqual(['B', 'C']);
+    });
+});
+
+describe('renderCandidates', () => {
+    test('shows the condition of secondary keys, and none for a non-selective entry', () => {
+        const base = { comment: 'E', key: ['{{user}}', ''], keysecondary: ['night'] };
+        expect(renderCandidates([
+            { ...base, selectiveLogic: NOT_ANY },
+            { ...base, selectiveLogic: AND_ALL },
+            { ...base, selective: false },
+        ], { expand }).split('\n')).toEqual([
+            '[0] E — keys: ["Robin"], secondary (must have NONE): ["night"]',
+            '[1] E — keys: ["Robin"], secondary (needs ALL): ["night"]',
+            '[2] E — keys: ["Robin"]',
+        ]);
+    });
+
+    test('writes a long shared secondary list once', () => {
+        const keysecondary = Array.from({ length: 20 }, (_, i) => `keyword${i}`);
+        const text = renderCandidates([{ comment: 'A', key: ['a'], keysecondary }, { comment: 'B', key: ['b'], keysecondary }]);
+        expect(text.match(/keyword19/g)).toHaveLength(1);
+        expect(text).toContain('[1] B — keys: ["b"], secondary (needs ANY): S1');
+    });
+});
+
+test('hasKeyEvidence needs the secondary keys that must be present, not those that must be absent', () => {
+    const has = (entry, text) => hasKeyEvidence(entry, key => text.includes(key));
+    const entry = { key: ['anna'], keysecondary: ['kiss', 'bed'] };
+    expect(has(entry, 'anna')).toBe(false);
+    expect(has(entry, 'anna kiss')).toBe(true);
+    expect(has({ ...entry, selectiveLogic: AND_ALL }, 'anna kiss')).toBe(false);
+    expect(has({ ...entry, selectiveLogic: NOT_ANY }, 'anna kiss')).toBe(true);
+    expect(has({ ...entry, selective: false }, 'anna')).toBe(true);
+    expect(has(entry, 'kiss')).toBe(false);
+});

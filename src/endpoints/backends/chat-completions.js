@@ -343,7 +343,7 @@ async function sendClaudeRequest(request, response) {
         }
 
         if (isLimitedSampling) {
-            if (requestBody.top_p < 1) {
+            if (requestBody.top_p < 1 || requestBody.temperature === undefined) {
                 delete requestBody.temperature;
             } else {
                 delete requestBody.top_p;

@@ -69,6 +69,7 @@ import {
     textValueMatcher,
     uuidv4,
 } from './utils.js';
+import { CHAT_COMPLETION_SAMPLERS, createSamplerToggles, normalizeDisabledSamplers, removeDisabledSamplers } from './sampler-toggles.js';
 import { countTokensOpenAIAsync, getTokenizerModel } from './tokenizers.js';
 import { isMobile } from './RossAscends-mods.js';
 import { saveLogprobsForActiveMessage } from './logprobs.js';
@@ -407,6 +408,7 @@ export const settingsToUpdate = {
     azure_deployment_name: ['#azure_deployment_name', 'azure_deployment_name', false, true],
     azure_api_version: ['#azure_api_version', 'azure_api_version', false, true],
     azure_openai_model: ['#azure_openai_model', 'azure_openai_model', false, true],
+    disabled_samplers: ['#NULL_SELECTOR', 'disabled_samplers', false, false],
     extensions: ['#NULL_SELECTOR', 'extensions', false, false],
 };
 
@@ -516,6 +518,7 @@ const default_settings = {
     request_image_aspect_ratio: '',
     request_image_resolution: '',
     seed: -1,
+    disabled_samplers: [],
     n: 1,
     bind_preset_to_connection: true,
     extensions: {},
@@ -3195,6 +3198,8 @@ export async function createGenerationParameters(settings, model, type, messages
         }
     }
 
+    removeDisabledSamplers(generate_data, settings.disabled_samplers, CHAT_COMPLETION_SAMPLERS);
+
     if (jsonSchema) {
         generate_data.json_schema = jsonSchema;
     }
@@ -4477,6 +4482,7 @@ function loadOpenAISettings(data, settings) {
     }
     $('#openai_logit_bias_preset').trigger('change');
 
+    setDisabledSamplers(oai_settings.disabled_samplers);
     setNamesBehaviorControls();
     setContinuePostfixControls();
     setToolReasoningControls();
@@ -4675,6 +4681,34 @@ async function getStatusOpen() {
 
     updateFeatureSupportFlags();
     return resultCheckStatus();
+}
+
+/** @type {(disabled: string[]) => void} */
+let renderSamplerToggles = () => {};
+
+/**
+ * Sets which samplers are left out of the request, and updates their controls.
+ * @param {unknown} disabled Names of disabled samplers
+ */
+function setDisabledSamplers(disabled) {
+    oai_settings.disabled_samplers = normalizeDisabledSamplers(disabled, CHAT_COMPLETION_SAMPLERS);
+    renderSamplerToggles(oai_settings.disabled_samplers);
+}
+
+function initSamplerToggles() {
+    const controls = Object.fromEntries(Object.keys(CHAT_COMPLETION_SAMPLERS).map(name => {
+        const input = $(settingsToUpdate[name][0]);
+        const block = input.closest('.range-block');
+        return [name, { input: input[0], title: block.find('.range-block-title')[0], block: block[0] }];
+    }));
+    renderSamplerToggles = createSamplerToggles(controls, {
+        tooltip: t`Include in the request`,
+        onToggle: (name) => {
+            const disabled = oai_settings.disabled_samplers;
+            setDisabledSamplers(disabled.includes(name) ? disabled.filter(x => x !== name) : [...disabled, name]);
+            saveSettingsDebounced();
+        },
+    });
 }
 
 /**
@@ -5161,6 +5195,12 @@ function onSettingsPresetChange() {
                 // Extensions don't need UI updates and shouldn't fallback to current settings
                 if (key === 'extensions') {
                     oai_settings.extensions = preset.extensions || {};
+                    continue;
+                }
+
+                // Presets saved before this field existed have every sampler enabled
+                if (key === 'disabled_samplers') {
+                    setDisabledSamplers(preset.disabled_samplers);
                     continue;
                 }
 
@@ -7454,6 +7494,8 @@ export function initOpenAI() {
     }));
 
     $('#test_api_button').on('click', testApiConnection);
+
+    initSamplerToggles();
 
     $('#temp_openai').on('input', function () {
         oai_settings.temp_openai = Number($(this).val());

@@ -21,6 +21,7 @@ import { BIAS_CACHE, createNewLogitBiasEntry, displayLogitBias, getLogitBiasList
 
 import { power_user, registerDebugFunction } from './power-user.js';
 import { getActiveManualApiSamplers, loadApiSelectedSamplers, isSamplerManualPriorityEnabled } from './samplerSelect.js';
+import { TEXT_COMPLETION_SAMPLERS, createSamplerToggles, normalizeDisabledSamplers, removeDisabledSamplers } from './sampler-toggles.js';
 import { SECRET_KEYS, writeSecret } from './secrets.js';
 import { getEventSourceStream } from './sse-stream.js';
 import { getCurrentDreamGenModelTokenizer, getCurrentOpenRouterModelTokenizer, loadAphroditeModels, loadDreamGenModels, loadFeatherlessModels, loadGenericModels, loadInfermaticAIModels, loadLlamaCppModels, loadMancerModels, loadOllamaModels, loadOpenRouterModels, loadTabbyModels, loadTogetherAIModels, loadVllmModels, updateOpenRouterProvidersWarning } from './textgen-models.js';
@@ -232,6 +233,7 @@ export const textgenerationwebui_settings = {
     featherless_model: '',
     generic_model: '',
     extensions: {},
+    disabled_samplers: [],
     adaptive_target: -0.01,
     adaptive_decay: 0.9,
 };
@@ -317,6 +319,7 @@ export const setting_names = [
     'min_keep',
     'generic_model',
     'extensions',
+    'disabled_samplers',
     'json_schema_allow_empty',
     'adaptive_target',
     'adaptive_decay',
@@ -811,6 +814,8 @@ async function getStatusTextgen() {
 }
 
 export function initTextGenSettings() {
+    initSamplerToggles();
+
     $('#send_banned_tokens_textgenerationwebui').on('change', function () {
         const checked = !!$(this).prop('checked');
         toggleBannedStringsKillSwitch(checked,
@@ -1196,7 +1201,40 @@ function insertMissingArrayItems(source, target) {
     }
 }
 
+/** @type {(disabled: string[]) => void} */
+let renderSamplerToggles = () => {};
+
+/**
+ * Sets which samplers are left out of the request, and updates their controls.
+ * @param {unknown} disabled Names of disabled samplers
+ */
+function setDisabledSamplers(disabled) {
+    textgenerationwebui_settings.disabled_samplers = normalizeDisabledSamplers(disabled, TEXT_COMPLETION_SAMPLERS);
+    renderSamplerToggles(textgenerationwebui_settings.disabled_samplers);
+}
+
+function initSamplerToggles() {
+    const controls = Object.fromEntries(Object.keys(TEXT_COMPLETION_SAMPLERS).map(name => {
+        const input = $(`#${name}_textgenerationwebui`);
+        return [name, { input: input[0], title: input.prev()[0], block: input.parent()[0] }];
+    }));
+    renderSamplerToggles = createSamplerToggles(controls, {
+        tooltip: t`Include in the request`,
+        onToggle: (name) => {
+            const disabled = textgenerationwebui_settings.disabled_samplers;
+            setDisabledSamplers(disabled.includes(name) ? disabled.filter(x => x !== name) : [...disabled, name]);
+            saveSettingsDebounced();
+        },
+    });
+}
+
 function setSettingByName(setting, value, trigger) {
+    // Presets saved before this field existed have every sampler enabled
+    if ('disabled_samplers' === setting) {
+        setDisabledSamplers(value);
+        return;
+    }
+
     if ('extensions' === setting) {
         value = value || {};
         textgenerationwebui_settings.extensions = value;
@@ -1858,6 +1896,8 @@ export function createTextGenGenerationData(settings, model, finalPrompt = null,
             delete params.guided_json;
         }
     }
+
+    removeDisabledSamplers(params, settings.disabled_samplers, TEXT_COMPLETION_SAMPLERS);
     return params;
 }
 

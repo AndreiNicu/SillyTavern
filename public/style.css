@@ -4305,6 +4305,42 @@ input[type='checkbox'].del_checkbox {
     filter: brightness(0.75)
 }
 
+.sampler_toggle_title {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    width: 100%;
+}
+
+.sampler_toggle_title > .range-block-title {
+    width: auto;
+}
+
+.sampler_toggle {
+    cursor: pointer;
+    opacity: 0.7;
+}
+
+.sampler_toggle:hover {
+    opacity: 1;
+}
+
+.sampler_disabled .sampler_toggle {
+    opacity: 0.4;
+}
+
+.sampler_disabled .sampler_toggle_title > :not(.sampler_toggle),
+.sampler_disabled input,
+.sampler_disabled .ui-slider {
+    opacity: 0.35;
+    cursor: not-allowed !important;
+}
+
+.sampler_disabled .ui-slider {
+    pointer-events: none;
+}
+
 /*
  * Setting a z-index will allow scrollbar to display properly in Firefox,
  * while constraining to open drawers fixes a single frame linger in Chrome.

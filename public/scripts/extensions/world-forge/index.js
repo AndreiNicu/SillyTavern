@@ -3,6 +3,7 @@ import { extension_settings, getContext } from '../../extensions.js';
 import { ConnectionManagerRequestService } from '../shared.js';
 import { getBase64Async, saveBase64AsFile, getFileExtension, isTrueBoolean } from '../../utils.js';
 import { isDirectorCharacter } from '../../group-chats.js';
+import { enableTouchDrag } from '../../RossAscends-mods.js';
 import { isLeakedReply } from '../npc-memory/reasoning.js';
 import { parseLlmJson, describeUnreadableReply } from '../../llm-json.js';
 import { applyScanToRoster, buildCastIds, castPromptLines, forgetScanned, isReply, locationChanged, plausibleDayAdvance } from './scene-roster.js';
@@ -3479,12 +3480,13 @@ const SCENE_CSS = `
 }
 .wf_dice_mode_chip.wf_dice_mode_event { color: var(--SmartThemeQuoteColor, #6bb1ff); border-color: currentColor; }
 .wf_dice_actions { display: flex; gap: 6px; }
+.wf_dice_actions .menu_button { gap: 6px; }
 .wf_dice_actions .menu_button { flex: 1 1 0; justify-content: center; }
 .wf_dice_cast_row { display: flex; flex-direction: column; gap: 3px; margin: 2px 0; }
 .wf_dice_cast_label { font-size: 0.85em; opacity: 0.9; }
 .wf_dice_cast { display: flex; flex-wrap: wrap; gap: 4px; }
 .wf_dice_cast_empty { font-size: 0.78em; opacity: 0.6; font-style: italic; }
-.wf_dice_cast_chip { font-size: 0.78em; padding: 1px 8px; cursor: pointer; opacity: 0.75; }
+.wf_dice_cast_chip { width: auto; white-space: nowrap; font-size: 0.78em; padding: 1px 8px; cursor: pointer; opacity: 0.75; }
 .wf_dice_cast_chip.wf_dice_cast_on { opacity: 1; background-color: var(--SmartThemeQuoteColor, #6bb1ff); color: var(--SmartThemeBlurTintColor, #000); }
 .wf_dice_entry_cast { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; }
 .wf_dice_entry_cast_label { font-size: 0.72em; opacity: 0.7; }
@@ -3521,7 +3523,7 @@ const SCENE_CSS = `
 .wf_dice_fact_label { font-size: 0.74em; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.6; }
 .wf_dice_fact_value { font-size: 0.95em; }
 select.wf_dice_fact_select { font-size: 0.9em; height: auto; padding: 1px 4px; max-width: 100%; cursor: pointer; }
-.wf_dice_fact_detail { font-size: 0.72em; opacity: 0.5; margin-left: auto; margin-top: -14px; }
+.wf_dice_fact_detail { font-size: 0.72em; opacity: 0.5; margin-left: auto; }
 /* Preview of the exact text the kept rolls inject into the prompt. */
 .wf_dice_preview { border: 1px dashed var(--SmartThemeBorderColor, #444); border-radius: 8px; padding: 6px 9px; }
 .wf_dice_preview_head { cursor: pointer; font-size: 0.74em; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.7; }
@@ -3540,6 +3542,10 @@ select.wf_dice_fact_select { font-size: 0.9em; height: auto; padding: 1px 4px; m
         max-width: 92vw !important;
         padding-bottom: env(safe-area-inset-bottom, 0px) !important;
     }
+    /* Finger-sized targets for the small icon controls */
+    .wf_scene_remove, .wf_scene_keep, .wf_npc_pic_btn { padding: 8px; }
+    .wf_dice_entry_btn { padding: 6px 11px; }
+    .wf_dice_cast_chip { padding: 6px 10px; }
 }`;
 
 function injectSceneStyles() {
@@ -3632,6 +3638,7 @@ function showNpcPicture(name, src) {
     $el.css('display', 'flex').hide().fadeIn(animation_duration);
 
     try { if ($.fn?.draggable) $el.draggable({ handle: '.drag-grabber' }); } catch { /* drag is optional */ }
+    enableTouchDrag($el);
 
     $el.on('click touchend', (e) => {
         if (e.target.closest('.dragClose')) {

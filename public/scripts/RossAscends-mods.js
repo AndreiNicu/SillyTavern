@@ -655,6 +655,62 @@ export function dragElement($elmnt) {
     });
 }
 
+/**
+ * Lets a zoomed picture be moved by dragging it anywhere, for the mobile layout where
+ * dragElement() and its grab handle are off. Only sets --dragX / --dragY, which the
+ * mobile styles read, so the position is not saved and desktop is unaffected.
+ * @param {JQuery} $element Zoomed avatar element
+ */
+export function enableTouchDrag($element) {
+    const element = $element[0];
+    if (!element) return;
+
+    const mobileLayout = window.matchMedia('screen and (max-width: 1000px)');
+    const portrait = window.matchMedia('(orientation: portrait)');
+    let x = 0;
+    let y = 0;
+
+    const moveTo = (newX, newY) => {
+        x = newX;
+        y = newY;
+        element.style.setProperty('--dragX', `${x}px`);
+        element.style.setProperty('--dragY', `${y}px`);
+    };
+
+    element.addEventListener('pointerdown', (event) => {
+        const target = /** @type {HTMLElement} */ (event.target);
+        // Magnification uses the same gesture to pan, and video has its own controls
+        if (!mobileLayout.matches || !event.isPrimary || power_user.zoomed_avatar_magnification) return;
+        if (target.closest('.dragClose, .zoomed_avatar_toggle, video')) return;
+
+        const rect = element.getBoundingClientRect();
+        const topLimit = document.getElementById('top-bar')?.getBoundingClientRect().bottom ?? 0;
+        const [startX, startY] = [x, y];
+        const clampMove = (move, min, max) => Math.max(Math.min(min, 0), Math.min(Math.max(max, 0), move));
+
+        const onMove = (/** @type {PointerEvent} */ e) => {
+            if (e.pointerId !== event.pointerId) return;
+            moveTo(
+                startX + clampMove(e.clientX - event.clientX, -rect.left, window.innerWidth - rect.right),
+                startY + clampMove(e.clientY - event.clientY, topLimit - rect.top, window.innerHeight - rect.bottom),
+            );
+        };
+        const onEnd = (/** @type {PointerEvent} */ e) => {
+            if (e.pointerId !== event.pointerId) return;
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onEnd);
+            window.removeEventListener('pointercancel', onEnd);
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onEnd);
+        window.addEventListener('pointercancel', onEnd);
+    });
+
+    // A position from the other orientation can be off screen, so go back to the center
+    const onRotate = () => element.isConnected ? moveTo(0, 0) : portrait.removeEventListener('change', onRotate);
+    portrait.addEventListener('change', onRotate);
+}
+
 export async function initMovingUI() {
     if (!isMobile() && power_user.movingUI === true) {
         console.debug('START MOVING UI');

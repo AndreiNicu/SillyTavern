@@ -6048,30 +6048,45 @@ body:not(.movingUI) .drawer-content.maximized {
     background-color: rgba(180, 50, 50, 0.85);
 }
 
-/* Mobile-friendly zoomed avatar — pin above the chat instead of overlapping */
+/* Mobile zoomed avatar: centered below the top bar, movable by touch.
+   --dragX / --dragY are set by enableTouchDrag() in RossAscends-mods.js. */
 @media screen and (max-width: 1000px) {
-    .zoomed_avatar.draggable {
-        /* Override the global mobile .draggable rule that forces 100vw/100vh */
-        width: auto;
-        height: auto;
-    }
-
-    .zoomed_avatar {
-        --maxWidth: min(95vw, 60vh);
+    body .zoomed_avatar.draggable[forChar] {
+        --zoomedMaxHeight: calc(75vh - var(--topBarBlockSize));
+        --zoomedMaxHeight: calc(75dvh - var(--topBarBlockSize));
+        top: calc(50vh + var(--topBarBlockSize) / 2) !important;
+        top: calc(50dvh + var(--topBarBlockSize) / 2) !important;
         left: 50% !important;
-        transform: translateX(-50%);
-        top: 8px !important;
-        max-height: 50vh !important;
+        right: auto !important;
+        bottom: auto !important;
+        margin: 0 !important;
+        transform: translate(calc(-50% + var(--dragX, 0px)), calc(-50% + var(--dragY, 0px)));
+        width: max-content !important;
+        height: auto !important;
+        max-width: 92vw;
+        max-height: var(--zoomedMaxHeight) !important;
+        aspect-ratio: auto;
+        resize: none;
+        /* Above the Scene Tracker, which can open NPC pictures */
+        z-index: 9999;
+        touch-action: none;
     }
 
-    .zoomed_avatar_container {
-        max-height: 50vh;
-        max-width: 95vw;
+    .zoomed_avatar .zoomed_avatar_container {
+        width: auto;
+        max-width: 92vw;
+        max-height: var(--zoomedMaxHeight);
     }
 
     .zoomed_avatar video.zoomed_avatar_video,
-    .zoomed_avatar img {
-        max-height: 50vh !important;
+    .zoomed_avatar .zoomed_avatar_img {
+        display: block;
+        width: auto;
+        min-width: min(60vw, 40vh);
+        max-width: 92vw;
+        max-height: var(--zoomedMaxHeight) !important;
+        -webkit-user-drag: none;
+        user-select: none;
     }
 
     /* Touch screens have no hover — keep the close/toggle buttons visible */
@@ -6088,10 +6103,16 @@ body:not(.movingUI) .drawer-content.maximized {
     .zoomed_avatar .dragClose,
     .zoomed_avatar .zoomed_avatar_toggle,
     .zoomed_avatar .drag-grabber {
-        height: 28px;
-        min-width: 28px;
-        font-size: calc(var(--mainFontSize) * 1.6);
-        opacity: 0.85;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        height: 36px;
+        min-width: 36px;
+        border-radius: 50%;
+        background-color: rgba(0, 0, 0, 0.55);
+        color: white;
+        font-size: calc(var(--mainFontSize) * 1.4);
+        opacity: 1;
     }
 }
 

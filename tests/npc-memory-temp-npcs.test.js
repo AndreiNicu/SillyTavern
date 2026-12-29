@@ -1,5 +1,5 @@
 import { describe, test, expect } from '@jest/globals';
-import { mergeTempNpcs } from '../public/scripts/extensions/npc-memory/temp-npcs.js';
+import { mentionText, mergeTempNpcs } from '../public/scripts/extensions/npc-memory/temp-npcs.js';
 import { detectActorsInText, resolveActors, resolveNameToId } from '../public/scripts/extensions/npc-memory/turntag.js';
 
 /** A manifest index with Anna Larsson ("Anna") and Mr. Black, plus the given temporary NPCs. */
@@ -10,6 +10,13 @@ function world(tempNpcs, personaNames) {
 }
 const ids = index => [...index.byId.keys()];
 const marta = { id: 'marta_kowalski', name: 'Marta Kowalski', aliases: ['Marta'] };
+
+test('mentionText reads the last messages, without turn tags', () => {
+    const messages = [{ mes: 'one' }, { mes: 'two <!--npcmem:{"v":1,"actors":["marta"]}-->' }, { mes: 'three' }];
+    expect(mentionText(messages, 2)).toBe('two\nthree');
+    expect(mentionText(messages, 0)).toBe('');
+    expect(mentionText([{}], 5)).toBe('');
+});
 
 describe('mergeTempNpcs', () => {
     test('a temporary NPC can be credited by id, name and alias', () => {
@@ -58,6 +65,10 @@ describe('mergeTempNpcs', () => {
         const index = { fromManifest: false, byId: new Map() };
         mergeTempNpcs(index, [marta]);
         expect(index.byId.size).toBe(0);
+    });
+    test('carries whether they are part of the cast', () => {
+        const { index } = world([{ ...marta, inCast: true }, { name: 'Pete' }]);
+        expect(['marta_kowalski', 'pete'].map(id => index.byId.get(id).inCast)).toEqual([true, false]);
     });
     test('unusable data is ignored', () => {
         expect(ids(world([null, 'Marta', {}, { name: '  ' }, { name: 'Old Pete', aliases: 'Pete' }]).index)).toEqual(['anna_larsson', 'mr_black', 'old_pete']);

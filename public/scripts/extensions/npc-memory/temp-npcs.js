@@ -6,9 +6,22 @@
  */
 
 import { slugify } from './ids.js';
+import { stripTags } from './turntag.js';
 
 const clean = value => String(value ?? '').replace(/\s+/g, ' ').trim();
 const nameKey = name => clean(name).toLowerCase();
+
+/**
+ * The text searched for the names of temporary NPCs in the cast (`inCast`): the
+ * last `depth` messages of the prompt, as World Info scans them for keywords.
+ * The Scene Tracker searches the same text for their profiles.
+ * @param {{mes?: string}[]} messages
+ * @param {number} depth
+ * @returns {string}
+ */
+export function mentionText(messages, depth) {
+    return depth > 0 ? messages.slice(-depth).map(m => stripTags(m?.mes)).join('\n') : '';
+}
 
 /**
  * Replace the temporary NPCs in the index with the given ones.
@@ -22,7 +35,7 @@ const nameKey = name => clean(name).toLowerCase();
  * on the turn-tag instruction.
  *
  * @param {import('./manifest-reader.js').NpcMemoryIndex} index  Mutated in place.
- * @param {any} tempNpcs  `{ id?, name, aliases? }[]` from the chat metadata.
+ * @param {any} tempNpcs  `{ id?, name, aliases?, inCast? }[]` from the chat metadata.
  * @param {string[]} [personaNames]  The player's names.
  * @returns {string[]} names that were left out.
  */
@@ -51,7 +64,7 @@ export function mergeTempNpcs(index, tempNpcs, personaNames = []) {
         const aliases = (Array.isArray(npc.aliases) ? npc.aliases : []).map(clean).filter(a => a && !taken.has(nameKey(a)));
         index.byId.set(id, {
             id, displayName: name, aliases: [...new Set([name, ...aliases])],
-            facets: {}, relationships: [], tags: [], world: '', temporary: true,
+            facets: {}, relationships: [], tags: [], world: '', temporary: true, inCast: npc.inCast === true,
         });
     }
     return leftOut;

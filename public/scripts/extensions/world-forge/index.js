@@ -5,9 +5,10 @@ import { getBase64Async, saveBase64AsFile, getFileExtension, isTrueBoolean } fro
 import { isDirectorCharacter } from '../../group-chats.js';
 import { enableTouchDrag } from '../../RossAscends-mods.js';
 import { isLeakedReply } from '../npc-memory/reasoning.js';
+import { mentionText } from '../npc-memory/temp-npcs.js';
 import { parseLlmJson, describeUnreadableReply } from '../../llm-json.js';
 import { applyScanToRoster, buildCastIds, castPromptLines, forgetScanned, isReply, locationChanged, plausibleDayAdvance } from './scene-roster.js';
-import { MAX_TEMP_NPCS, TEMP_NPC_LIMITS, findTempNpc, hasFieldsToSuggest, normalizeTempNpcs, parseTempNpcImport, saveTempNpc, savedTempNpc, suggestedFields, tempNpcLines, tempNpcSuggestPrompt } from './temp-npcs.js';
+import { MAX_TEMP_NPCS, TEMP_NPC_LIMITS, findTempNpc, hasFieldsToSuggest, mentionedTempNpcBlock, normalizeTempNpcs, parseTempNpcImport, saveTempNpc, savedTempNpc, suggestedFields, tempNpcLines, tempNpcSuggestPrompt } from './temp-npcs.js';
 import {
     loadWorldInfo,
     saveWorldInfo,
@@ -17,6 +18,7 @@ import {
     getFreeWorldName,
     reloadEditor,
     world_names,
+    world_info_depth,
     world_info_llm_filter_profile,
     getSortedEntries,
     METADATA_KEY,
@@ -27,6 +29,8 @@ const STYLE_CONTRACT_CLOSE = '</style_contract>';
 // Dedicated extension-prompt key for the Scene Tracker injection. Separate from
 // the native Author's Note ('2_floating_prompt') so the two coexist.
 const SCENE_PROMPT_KEY = 'world_forge_scene';
+// Profiles of temporary NPCs in the cast who are mentioned but not in the scene.
+const MENTIONED_PROMPT_KEY = 'world_forge_scene_mentioned';
 
 // ---------------------------------------------------------------------------
 // Key Moments — small-LLM driven recorder that distils recent chat into
@@ -224,6 +228,51 @@ function updateSceneExtensionPrompt() {
     );
     if (getSettings().debug) console.log('[world-forge] → scene_state set as extension prompt', { position: scene.injectPosition, depth: scene.injectDepth, role: scene.injectRole });
 }
+
+/**
+ * Put the profiles of temporary NPCs who are part of the cast into the prompt
+ * when they are mentioned without being in the scene. Placed like the scene
+ * block, but under a key of its own: a mention counts on the turn it is made, so
+ * the insertion interval does not apply.
+ * @param {{mes?: string}[]} messages  The messages of the prompt; none clears the block.
+ */
+function updateMentionedExtensionPrompt(messages = []) {
+    const ctx = getContext();
+    const scene = messages.length && getCurrentChatId() ? getSceneData() : null;
+    let block = '';
+    if (scene?.inject && voicesNpcs(scene)) {
+        block = mentionedTempNpcBlock(mentionText(messages, world_info_depth), scene.tempNpcs, {
+            people: scene.present.filter(p => p.role !== 'user'),
+            npcs: worldCast.npcs,
+            castIds: worldCastIds,
+            userNames: [name1, ...worldCast.userAliases],
+        });
+    }
+    if (!block) return ctx.setExtensionPrompt(MENTIONED_PROMPT_KEY, '', extension_prompt_types.NONE, 0);
+    ctx.setExtensionPrompt(MENTIONED_PROMPT_KEY, substituteParams(block), scene.injectPosition, scene.injectDepth, false, scene.injectRole);
+}
+
+/**
+ * Whether the card about to reply voices the NPCs. Only it gets their profiles:
+ * another member's card should not know what a stranger is secretly after.
+ * @param {SceneData} scene
+ */
+function voicesNpcs(scene) {
+    if (!getContext().groupId) return true;
+    const director = resolveDirectorName(scene);
+    const speaker = String(getActiveCharacter()?.name || '').trim();
+    return !director || !!(speaker && sameCharacter(director, speaker));
+}
+
+/**
+ * Runs on the messages of each prompt before it is built (`generate_interceptor`
+ * in manifest.json). GENERATION_AFTER_COMMANDS is too early for mentions: in a
+ * solo chat the user's message is not in the chat yet, and a reply being swiped
+ * away still is.
+ */
+globalThis.worldForge_interceptGeneration = async function (messages) {
+    updateMentionedExtensionPrompt(messages);
+};
 
 // ------------------------------- helpers -----------------------------------
 
@@ -1117,9 +1166,7 @@ function buildSceneBlock(scene) {
             lines.push(...status);
         }
 
-        // Only for whoever voices the NPCs: another member's card should not know
-        // what a stranger is secretly after.
-        if (!isGroup || speakerIsDirector || !director) {
+        if (voicesNpcs(scene)) {
             lines.push(...tempNpcLines(present.filter(p => p.role !== 'user'), scene.tempNpcs, worldCastIds));
         }
     }
@@ -3260,7 +3307,7 @@ const SCENE_WINDOW_HTML = `
             </div>
             <details id="wf_temp_npcs" class="wf_temp_npcs">
                 <summary><span data-i18n="Temporary NPCs">Temporary NPCs</span> <small id="wf_temp_count"></small></summary>
-                <small class="notes" data-i18n="Supporting characters for this chat only. The model sees a profile only while that person is in the scene.">Supporting characters for this chat only. The model sees a profile only while that person is in the scene.</small>
+                <small class="notes" data-i18n="Supporting characters for this chat only. The model sees a profile while that person is in the scene. With the star on, they are part of the cast: also when a recent message names them. Add short names, such as a first name, under other names.">Supporting characters for this chat only. The model sees a profile while that person is in the scene. With the star on, they are part of the cast: also when a recent message names them. Add short names, such as a first name, under other names.</small>
                 <div id="wf_temp_list" class="wf_scene_list"></div>
                 <input id="wf_temp_name" class="text_pole" type="text" maxlength="${TEMP_NPC_LIMITS.name}" placeholder="Name" />
                 <input id="wf_temp_aliases" class="text_pole" type="text" placeholder="Other names, with commas (optional)" />
@@ -3436,6 +3483,8 @@ const SCENE_CSS = `
 .wf_temp_npcs summary { cursor: pointer; user-select: none; }
 .wf_temp_npcs .wf_scene_list { margin: 6px 0; }
 .wf_temp_npcs .text_pole { width: 100%; box-sizing: border-box; }
+.wf_temp_cast:not(.wf_temp_in_cast) { opacity: 0.45; }
+.wf_temp_cast.wf_temp_in_cast { color: var(--SmartThemeQuoteColor, #6bb1ff); }
 .wf_temp_actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .wf_temp_actions .menu_button { white-space: nowrap; }
 #wf_temp_suggest.wf_scene_busy { opacity: 0.5; pointer-events: none; }
@@ -4075,6 +4124,11 @@ function renderTempNpcs() {
             addToScene(getSceneData(), npc);
             onTempNpcsChanged();
         }).toggleClass('wf_scene_npc_in', inScene);
+        const $cast = button('cast', 'fa-star', npc.inCast ? 'Part of the cast: the model also sees this profile when they are mentioned. Click to turn off.' : 'Make part of the cast: the model also sees this profile when they are mentioned', () => {
+            if (npc.inCast) delete npc.inCast;
+            else npc.inCast = true;
+            onTempNpcsChanged();
+        }).toggleClass('wf_temp_in_cast', !!npc.inCast);
         const $edit = button('edit', 'fa-pencil', 'Edit', () => {
             fillTempNpcForm(npc);
             $('#wf_temp_name').trigger('focus');
@@ -4082,13 +4136,13 @@ function renderTempNpcs() {
         const $remove = button('remove', 'fa-trash-can', 'Remove temporary NPC', () => onTempNpcRemove(npc));
         const $title = $('<div class="wf_scene_npc_title"></div>').attr('title', about).append($('<b></b>').text(npc.name));
         if (npc.roleHint) $title.append($('<span class="wf_scene_npc_book"></span>').text(` · ${npc.roleHint}`));
-        $('<div class="wf_scene_npc"></div>').append($('<div class="wf_scene_npc_head"></div>').append($title, $add, $edit, $remove)).appendTo($list);
+        $('<div class="wf_scene_npc"></div>').append($('<div class="wf_scene_npc_head"></div>').append($title, $cast, $add, $edit, $remove)).appendTo($list);
     }
 }
 
 /** `/temp-npc`: add a temporary NPC, or change the given fields of a saved one. */
 async function onTempNpcCommand(args) {
-    const given = { name: args.name, age: args.age, roleHint: args.role, personality: args.personality, voice: args.voice, ideas: args.ideas, aliases: args.aliases };
+    const given = { name: args.name, age: args.age, roleHint: args.role, personality: args.personality, voice: args.voice, ideas: args.ideas, aliases: args.aliases, inCast: args.cast === undefined ? undefined : isTrueBoolean(String(args.cast)) };
     const fields = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined));
     const existing = getCurrentChatId() ? savedTempNpc(fields.name, getSceneData().tempNpcs) : null;
     const enter = args.scene === undefined ? !existing : isTrueBoolean(String(args.scene));
@@ -4683,6 +4737,7 @@ function initSceneTrackerUI() {
                     argument('voice', 'how they talk'),
                     argument('ideas', 'what they want or may do'),
                     argument('aliases', 'other names, separated by commas'),
+                    argument('cast', 'whether they are part of the cast: their profile is then also used when they are mentioned outside the scene', { typeList: [ARGUMENT_TYPE.BOOLEAN] }),
                     argument('scene', 'whether to put them in the scene; by default only when they are new', { typeList: [ARGUMENT_TYPE.BOOLEAN] }),
                 ],
                 helpString: 'Adds a temporary NPC to this chat, or changes the given fields of a saved one. Example: <pre><code>/temp-npc name="Marta Kowalski" role="building inspector" personality="blunt, superstitious" ideas="wants to see the boiler"</code></pre>',
@@ -4708,6 +4763,7 @@ export function init() {
     // recompute before each generation, and clear/refresh when the chat changes.
     eventSource.on(event_types.GENERATION_AFTER_COMMANDS, updateSceneExtensionPrompt);
     eventSource.on(event_types.CHAT_CHANGED, updateSceneExtensionPrompt);
+    eventSource.on(event_types.CHAT_CHANGED, () => updateMentionedExtensionPrompt());
     // Dice oracle (manual, N-reply lifecycle — see contracts/DICE_ORACLE.md):
     // keep the injection current before each gen, mark facts spent once a reply
     // lands, and count down one armed reply on each user message until the whole

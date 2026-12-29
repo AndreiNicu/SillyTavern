@@ -1,5 +1,5 @@
 import { describe, test, expect } from '@jest/globals';
-import { MAX_TEMP_NPCS, TEMP_NPC_LIMITS, findTempNpc, normalizeTempNpcs, parseTempNpcImport, saveTempNpc, savedTempNpc, tempNpcLines } from '../public/scripts/extensions/world-forge/temp-npcs.js';
+import { MAX_TEMP_NPCS, TEMP_NPC_LIMITS, findTempNpc, hasFieldsToSuggest, normalizeTempNpcs, parseTempNpcImport, saveTempNpc, savedTempNpc, suggestedFields, tempNpcLines, tempNpcSuggestPrompt } from '../public/scripts/extensions/world-forge/temp-npcs.js';
 import { buildCastIds } from '../public/scripts/extensions/world-forge/scene-roster.js';
 import { mergeTempNpcs } from '../public/scripts/extensions/npc-memory/temp-npcs.js';
 
@@ -8,7 +8,7 @@ const npcs = [
     { id: 'mr_black', displayName: 'Mr. Black', aliases: [] },
 ];
 const taken = { npcs, userNames: ['Tom', undefined], cardNames: ['Seraphina'] };
-const marta = { name: 'Marta Kowalski', aliases: ['Marta'], roleHint: 'building inspector', personality: 'blunt', ideas: 'see the boiler' };
+const marta = { name: 'Marta Kowalski', aliases: ['Marta'], age: '54', roleHint: 'building inspector', personality: 'blunt', voice: 'short sentences', ideas: 'see the boiler' };
 /** Save people one after another; returns the list and the last result. */
 function save(...items) {
     const list = [];
@@ -84,12 +84,12 @@ describe('saveTempNpc', () => {
     });
 });
 
-test('normalizeTempNpcs repairs in place and keeps good objects', () => {
+test('normalizeTempNpcs repairs in place, keeps good objects and fills in newer fields', () => {
     const good = { id: 'marta_kowalski', ...marta };
     const list = [null, good, { name: '' }, { id: 'marta_kowalski', name: 'Copy' }, { name: 'Pete' }, 'x'];
     normalizeTempNpcs(list);
     expect(list[0]).toBe(good);
-    expect(list).toEqual([{ id: 'marta_kowalski', ...marta }, { id: 'pete', name: 'Pete', aliases: [], roleHint: '', personality: '', ideas: '' }]);
+    expect(list).toEqual([{ id: 'marta_kowalski', ...marta }, { id: 'pete', name: 'Pete', aliases: [], age: '', roleHint: '', personality: '', voice: '', ideas: '' }]);
 });
 
 describe('findTempNpc', () => {
@@ -117,6 +117,11 @@ describe('parseTempNpcImport', () => {
             expect(parseTempNpcImport(text)).toEqual({ items: [fields] });
         }
     });
+    test('reads age and voice, also as a number and as "speech"', () => {
+        const { items } = parseTempNpcImport('{"name": "Marta", "age": 54, "speech": "short sentences"}');
+        expect(save(items[0]).list[0]).toMatchObject({ age: '54', voice: 'short sentences' });
+        expect(parseTempNpcImport('Name: Marta\nAge: late forties\nVoice: mumbles').items).toEqual([{ name: 'Marta', age: 'late forties', voice: 'mumbles' }]);
+    });
     test('reads lines, several people and wrapped text', () => {
         const text = '**Name:** Marta\r\nRole: inspector\nPersonality: blunt,\n  superstitious\n\n- Name: Pete\n- Goals: sleep';
         expect(parseTempNpcImport(text).items.map(i => Object.fromEntries(Object.entries(i).map(([k, v]) => [k, v.trim()])))).toEqual([
@@ -132,9 +137,45 @@ describe('parseTempNpcImport', () => {
 });
 
 test('tempNpcLines describes only people in the scene, once', () => {
-    const { list } = save(marta, { name: 'Pete', ideas: 'sleep' }, { name: 'Carl' });
+    const { list } = save(marta, { name: 'Pete', ideas: 'sleep' }, { name: 'Carl' }, { name: 'Ida', age: '61' });
     expect(tempNpcLines([], list)).toEqual([]);
     expect(tempNpcLines([{ name: 'Carl' }, { name: 'Anna' }], list)).toEqual([]);
     expect(tempNpcLines([{ name: 'Marta' }, { name: 'Marta Kowalski' }], list).slice(1))
-        .toEqual(['- Marta Kowalski (building inspector): Personality: blunt; Ideas: see the boiler']);
+        .toEqual(['- Marta Kowalski (building inspector, age 54): Personality: blunt; Voice: short sentences; Ideas: see the boiler']);
+    expect(tempNpcLines([{ name: 'Ida' }], list).slice(1)).toEqual(['- Ida (age 61)']);
+});
+
+describe('profile suggestions', () => {
+    const others = [{ id: 'pete', name: 'Pete', aliases: [], age: '', roleHint: '', personality: '', voice: 'mumbles', ideas: '' }];
+    const context = { others, castNames: ['Anna Larsson', '', 'Anna Larsson'], userName: 'Tom', location: 'the cellar', transcript: 'Tom: Who is there?' };
+    test('the prompt carries what is decided, who else exists and the transcript', () => {
+        const prompt = tempNpcSuggestPrompt({ ...context, known: { name: 'Marta', roleHint: ' ', ideas: '' } });
+        expect(prompt).toContain('- "name": Marta');
+        expect(prompt).not.toMatch(/^- "roleHint": *$/m);
+        expect(prompt).toContain('not this person: Anna Larsson, Pete.');
+        expect(prompt).toContain('- Pete: mumbles');
+        expect(prompt).toContain('the player (Tom)');
+        expect(prompt).toContain('Current location: the cellar');
+        expect(prompt).toContain('Tom: Who is there?');
+    });
+    test('an empty form in an empty world asks for somebody new', () => {
+        const prompt = tempNpcSuggestPrompt({ known: {}, others: [], castNames: [], userName: '', location: '', transcript: 'x' });
+        expect(prompt).toContain('Nothing is decided yet');
+        expect(prompt).not.toMatch(/undefined|Current location|Voices in use|Other characters/);
+    });
+    test('only empty fields are filled, with usable text', () => {
+        const reply = { name: 'Else', age: 54, roleHint: null, personality: ['x'], voice: ' a\n<b> ', ideas: '', extra: 'x' };
+        expect(suggestedFields({ name: 'Marta', age: ' ' }, reply)).toEqual({ age: '54', voice: 'a b' });
+        for (const bad of [null, undefined, [], 'text']) expect(suggestedFields({}, bad)).toEqual({});
+    });
+    test('long text is cut between words, within the limit', () => {
+        const { ideas, voice } = suggestedFields({}, { ideas: 'word '.repeat(100), voice: 'x'.repeat(500) });
+        expect(ideas).toMatch(/^(word )+word$/);
+        expect(ideas.length).toBeLessThanOrEqual(TEMP_NPC_LIMITS.ideas);
+        expect(voice).toHaveLength(TEMP_NPC_LIMITS.voice);
+    });
+    test('hasFieldsToSuggest', () => {
+        expect(hasFieldsToSuggest(marta)).toBe(false);
+        expect(hasFieldsToSuggest({ ...marta, voice: ' ' })).toBe(true);
+    });
 });

@@ -9,7 +9,7 @@
 import { slugify } from '../npc-memory/ids.js';
 
 /** Longest text per field, so a profile stays lighter than a lorebook entry. */
-export const TEMP_NPC_LIMITS = { name: 60, roleHint: 60, personality: 180, ideas: 220 };
+export const TEMP_NPC_LIMITS = { name: 60, age: 30, roleHint: 60, personality: 180, voice: 160, ideas: 220 };
 export const MAX_TEMP_NPCS = 24;
 const MAX_ALIASES = 6;
 /** Names that mean the player, or nobody in particular. */
@@ -20,8 +20,10 @@ const GENERIC_NAMES = ['user', 'you', 'char', '{{user}}', '{{char}}'];
  * @property {string} id  Assigned once and kept when the name changes: memories are stored under it.
  * @property {string} name
  * @property {string[]} aliases
+ * @property {string} age  Free text: "54", "late forties".
  * @property {string} roleHint
  * @property {string} personality
+ * @property {string} voice  How they talk.
  * @property {string} ideas
  */
 /**
@@ -53,8 +55,10 @@ const aliasList = value => (Array.isArray(value) ? value : String(value ?? '').s
 function cleanFields(raw) {
     const fields = {
         name: cleanText(raw?.name, TEMP_NPC_LIMITS.name),
+        age: cleanText(raw?.age, TEMP_NPC_LIMITS.age),
         roleHint: cleanText(raw?.roleHint, TEMP_NPC_LIMITS.roleHint),
         personality: cleanText(raw?.personality, TEMP_NPC_LIMITS.personality),
+        voice: cleanText(raw?.voice, TEMP_NPC_LIMITS.voice),
         ideas: cleanText(raw?.ideas, TEMP_NPC_LIMITS.ideas),
     };
     const seen = new Set(['', nameKey(fields.name)]);
@@ -170,7 +174,8 @@ export function saveTempNpc(list, raw, taken, id = '') {
 
 /** Field names an import may use. */
 const IMPORT_KEYS = {
-    name: 'name', role: 'roleHint', rolehint: 'roleHint', personality: 'personality',
+    name: 'name', age: 'age', role: 'roleHint', rolehint: 'roleHint', personality: 'personality',
+    voice: 'voice', speech: 'voice',
     ideas: 'ideas', idea: 'ideas', goals: 'ideas', aliases: 'aliases', alias: 'aliases',
 };
 
@@ -216,6 +221,83 @@ export function parseTempNpcImport(text) {
     return items.length ? { items } : { items, error: 'No NPC found. Each one needs at least a name.' };
 }
 
+/** The fields a suggestion can fill, with what the model is told about each. */
+const SUGGEST_FIELDS = {
+    name: 'a name that fits the people and places in the transcript',
+    age: 'a number or a short phrase. Use what the transcript says or clearly shows; otherwise choose an adult age',
+    roleHint: 'what they are, e.g. "building inspector"',
+    personality: 'two or three traits that show in how they act',
+    voice: 'how they talk: sentence length, choice of words, one habit of conversation. No accent spelling, no catchphrase',
+    ideas: 'what they want for themselves right now, and one thing they may do about it',
+};
+
+/** Whether a form has an empty field that a suggestion could fill. */
+export const hasFieldsToSuggest = known => Object.keys(SUGGEST_FIELDS).some(key => !oneLine(known[key]));
+
+/**
+ * The prompt that asks for a profile of one supporting character.
+ * @param {object} options
+ * @param {Record<string, any>} options.known  The form as filled in so far.
+ * @param {TempNpc[]} options.others  The other temporary NPCs of this chat.
+ * @param {string[]} options.castNames  The world's cast and characters with a card.
+ * @param {string} options.userName
+ * @param {string} options.location
+ * @param {string} options.transcript
+ * @returns {string}
+ */
+export function tempNpcSuggestPrompt({ known, others, castNames, userName, location, transcript }) {
+    const given = Object.keys(SUGGEST_FIELDS).filter(key => oneLine(known[key]));
+    const voices = others.filter(t => t.voice).map(t => `- ${t.name}: ${t.voice}`);
+    const names = [...new Set([...castNames, ...others.map(t => t.name)].map(oneLine).filter(Boolean))];
+    return [
+        'You are writing a short profile of ONE minor supporting character for a roleplay/story.',
+        given.length
+            ? 'Already decided. Repeat these as they are, and make the rest fit them:'
+            : 'Nothing is decided yet. Invent somebody who could plausibly turn up in this scene.',
+        ...given.map(key => `- "${key}": ${oneLine(known[key])}`),
+        '',
+        'Fields:',
+        ...Object.entries(SUGGEST_FIELDS).map(([key, about]) => `- "${key}": ${about}. At most ${TEMP_NPC_LIMITS[key]} characters.`),
+        '',
+        'Rules:',
+        '- If the transcript already shows this person, stay true to it. Never contradict it.',
+        '- They have a life of their own: their aims do not revolve around the player, and they need not be helpful.',
+        '- They know only what somebody in their place would know. No secrets of other characters.',
+        '- Keep them minor: no hidden past, no special destiny.',
+        `- Never state what the player${oneLine(userName) ? ` (${oneLine(userName)})` : ''} does, thinks or feels.`,
+        '- Nothing romantic or sexual about anybody under 18.',
+        '- Write in the language of the transcript.',
+        ...(names.length ? ['', `Other characters, who are not this person: ${names.join(', ')}.`] : []),
+        ...(voices.length ? ['', 'Voices in use. This one must be clearly different:', ...voices] : []),
+        ...(oneLine(location) ? ['', `Current location: ${oneLine(location)}`] : []),
+        '',
+        'RECENT MESSAGES (oldest → newest):',
+        transcript,
+        '',
+        'Reply with ONLY a JSON object of this exact shape:',
+        `{${Object.keys(SUGGEST_FIELDS).map(key => `"${key}": "..."`).join(', ')}}`,
+    ].join('\n');
+}
+
+/** Text within the limit, cut between words. */
+function fitText(value, max) {
+    const text = cleanText(value, Infinity);
+    return text.length <= max ? text : text.slice(0, max + 1).replace(/\s+\S*$/, '').slice(0, max);
+}
+
+/**
+ * What a suggestion adds to the form: only fields left empty, so nothing typed is replaced.
+ * @param {Record<string, any>} known  The form as filled in so far.
+ * @param {any} reply  The model's JSON object.
+ * @returns {Record<string, string>}
+ */
+export function suggestedFields(known, reply) {
+    return Object.fromEntries(Object.keys(SUGGEST_FIELDS)
+        .filter(key => !oneLine(known[key]) && ['string', 'number'].includes(typeof reply?.[key]))
+        .map(key => [key, fitText(reply[key], TEMP_NPC_LIMITS[key])])
+        .filter(([, text]) => text));
+}
+
 /**
  * Prompt lines with the profiles of the temporary NPCs among the given people.
  * @param {{name: string}[]} people  Who is in the scene.
@@ -227,8 +309,13 @@ export function tempNpcLines(people, list, castIds) {
     const here = new Set(people.map(p => findTempNpc(p.name, list, castIds)).filter(Boolean));
     const lines = [];
     for (const npc of here) {
-        const about = [npc.personality && `Personality: ${npc.personality}`, npc.ideas && `Ideas: ${npc.ideas}`].filter(Boolean).join('; ');
-        if (about || npc.roleHint) lines.push(`- ${npc.name}${npc.roleHint ? ` (${npc.roleHint})` : ''}${about ? `: ${about}` : ''}`);
+        const who = [npc.roleHint, npc.age && `age ${npc.age}`].filter(Boolean).join(', ');
+        const about = [
+            npc.personality && `Personality: ${npc.personality}`,
+            npc.voice && `Voice: ${npc.voice}`,
+            npc.ideas && `Ideas: ${npc.ideas}`,
+        ].filter(Boolean).join('; ');
+        if (about || who) lines.push(`- ${npc.name}${who ? ` (${who})` : ''}${about ? `: ${about}` : ''}`);
     }
     return lines.length ? ['Supporting characters (minor roles, lighter than the main cast):', ...lines] : [];
 }

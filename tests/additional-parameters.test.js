@@ -155,4 +155,21 @@ describe('through the generate endpoint', () => {
         await post({ chat_completion_source: 'openai', model: 'gpt-6.1-terra', messages, temperature: 0.5, max_tokens: 10 });
         expect(sent().body.temperature).toBe(0.5);
     });
+
+    test('a Claude model that takes one of temperature and top_p gets the one that was sent', async () => {
+        const claude = { chat_completion_source: 'claude', model: 'claude-sonnet-4-5', messages, max_tokens: 10 };
+        await post({ ...claude, top_p: 1 });
+        expect(sent().body).toMatchObject({ top_p: 1 });
+        expect(sent().body).not.toHaveProperty('temperature');
+
+        upstream.mockClear();
+        await post({ ...claude, temperature: 0.5 });
+        expect(sent().body).toMatchObject({ temperature: 0.5 });
+        expect(sent().body).not.toHaveProperty('top_p');
+
+        upstream.mockClear();
+        await post({ ...claude, temperature: 0.5, top_p: 1 });
+        expect(sent().body).toMatchObject({ temperature: 0.5 });
+        expect(sent().body).not.toHaveProperty('top_p');
+    });
 });

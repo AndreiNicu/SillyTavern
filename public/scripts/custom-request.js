@@ -6,6 +6,7 @@ import { formatInstructModeChat, formatInstructModePrompt, getInstructStoppingSe
 import { getStreamingReply, tryParseStreamingError, createGenerationParameters, settingsToUpdate, oai_settings, applyOpenAITokenLimit } from './openai.js';
 import EventSourceStream from './sse-stream.js';
 import { settingsForCustomRequest } from './custom-providers.js';
+import { CHAT_COMPLETION_SAMPLERS, TEXT_COMPLETION_SAMPLERS, getPresetDisabledSamplers } from './sampler-toggles.js';
 
 // #region Type Definitions
 /**
@@ -407,6 +408,7 @@ export class TextCompletionService {
             if (!setting_names.includes(key)) continue;
             settings[key] = value;
         }
+        settings.disabled_samplers = getPresetDisabledSamplers(preset, textgenerationwebui_settings.disabled_samplers, TEXT_COMPLETION_SAMPLERS);
 
         // convert to a generation payload
         const payload = createTextGenGenerationData(settings, overridePayload.model, overridePayload.prompt, preset.genamt);
@@ -601,6 +603,7 @@ export class ChatCompletionService {
             if (!settingToUpdate) continue;
             settings[settingToUpdate[1]] = value;
         }
+        settings.disabled_samplers = getPresetDisabledSamplers(preset, oai_settings.disabled_samplers, CHAT_COMPLETION_SAMPLERS);
 
         // Ensure api-url is properly applied for all sources that accept it
         ['custom_url', 'vertexai_region', 'zai_endpoint', 'siliconflow_endpoint', 'minimax_endpoint', 'pollinations_endpoint'].forEach(field => {

@@ -1,8 +1,8 @@
 import { Fuse } from '../lib.js';
 
-import { saveSettings, substituteParams, getRequestHeaders, chat_metadata, this_chid, characters, saveCharacterDebounced, menu_type, eventSource, event_types, getExtensionPromptByName, saveMetadata, getCurrentChatId, extension_prompt_roles, create_save, createOrEditCharacter, name1, getOneCharacter, select_selected_character } from '../script.js';
-import { download, debounce, initScrollHeight, resetScrollHeight, parseJsonFile, extractDataFromPng, getFileBuffer, getCharaFilename, getSortableDelay, escapeRegex, PAGINATION_TEMPLATE, navigation_option, waitUntilCondition, isTrueBoolean, setValueByPath, flashHighlight, select2ModifyOptions, getSelect2OptionId, dynamicSelect2DataViaAjax, highlightRegex, select2ChoiceClickSubscribe, isFalseBoolean, getSanitizedFilename, checkOverwriteExistingData, getStringHash, parseStringArray, cancelDebounce, findChar, onlyUnique, equalsIgnoreCaseAndAccents, uuidv4, normalizeArray, getUniqueName, logSlashCommandWarn, addLongPressEvent, stripReasoningTags, escapeHtml, setInfoBlock, clearInfoBlock } from './utils.js';
-import { parseLlmJson, describeUnreadableReply } from './llm-json.js';
+import { saveSettings, substituteParams, getRequestHeaders, chat_metadata, this_chid, characters, saveCharacterDebounced, menu_type, eventSource, event_types, getExtensionPromptByName, saveMetadata, getCurrentChatId, extension_prompt_roles, create_save, createOrEditCharacter, name1, baseChatReplace, getOneCharacter, select_selected_character } from '../script.js';
+import { download, debounce, initScrollHeight, resetScrollHeight, parseJsonFile, extractDataFromPng, getFileBuffer, getCharaFilename, getSortableDelay, escapeRegex, PAGINATION_TEMPLATE, navigation_option, waitUntilCondition, isTrueBoolean, setValueByPath, flashHighlight, select2ModifyOptions, getSelect2OptionId, dynamicSelect2DataViaAjax, highlightRegex, select2ChoiceClickSubscribe, isFalseBoolean, getSanitizedFilename, checkOverwriteExistingData, getStringHash, parseStringArray, cancelDebounce, findChar, onlyUnique, equalsIgnoreCaseAndAccents, uuidv4, normalizeArray, getUniqueName, logSlashCommandWarn, addLongPressEvent, escapeHtml, setInfoBlock, clearInfoBlock } from './utils.js';
+import { expandKeys, hasKeyEvidence, parseFilterReply, renderCandidates, shortlistCandidates, world_info_logic } from './world-info-llm-filter.js';
 import { extension_settings, getContext } from './extensions.js';
 import { NOTE_MODULE_NAME, metadata_keys, shouldWIAddPrompt } from './authors-note.js';
 import { isMobile } from './RossAscends-mods.js';
@@ -33,14 +33,7 @@ export const world_info_insertion_strategy = {
     global_first: 2,
 };
 
-export const world_info_logic = {
-    AND_ANY: 0,
-    NOT_ALL: 1,
-    NOT_ANY: 2,
-    AND_ALL: 3,
-};
-
-export { CHARACTER_FILTER_STATES, CHARACTER_FILTER_TYPES };
+export { CHARACTER_FILTER_STATES, CHARACTER_FILTER_TYPES, world_info_logic };
 
 /** Ordered cycle for clicking through filter states */
 const CHARACTER_FILTER_STATE_CYCLE = [
@@ -122,19 +115,26 @@ export let world_info_llm_filter_shortlist_enabled = true;
 // worlds. 0 = no cap (send everything).
 export let world_info_llm_filter_max_candidates = 200;
 
-const DEFAULT_LLM_FILTER_PROMPT = `You are a relevance filter for roleplay world info entries. You will see (optionally) scene context (who is present, where, the active character(s) and the user persona), an author's note describing the current story beat, recent chat messages, and a numbered list of candidate entries — each shows the entry title, primary keys, secondary keys, and optionally a short content snippet.
+const DEFAULT_LLM_FILTER_PROMPT = `You are a relevance filter for roleplay world info entries. You will see (optionally) scene context (who is present, where, the active character(s) and the user persona), an author's note describing the current story beat, recent chat messages, and a numbered list of candidate entries — each shows the entry title, primary keys, secondary keys with their condition, and optionally a short content snippet. A key written as /pattern/ is a regular expression.
 
 Your job: pick EVERY entry that is relevant to what is happening in the chat right now. Use semantic understanding — synonyms count when the meaning matches. There is no limit on how many you select; include all that qualify, not just a representative few.
 
+SECONDARY KEYS ARE A CONDITION. When an entry lists secondary keys, its primary key or subject being mentioned is not enough; the condition must also hold, judged by meaning and not only by exact words:
+- "needs ANY": at least one secondary key applies to what is happening.
+- "needs ALL": every secondary key applies.
+- "must have NONE": no secondary key applies.
+- "must NOT have all": at least one secondary key does not apply.
+An entry whose condition fails is excluded, whatever the rules below say. An entry shown without secondary keys has no such condition. A name such as S1 in place of a list refers to the shared list of that name above the candidates.
+
 Apply these rules in priority order (rule 1 is the highest priority and overrides the others whenever they conflict):
 
-1. EXPLICIT MATCH — ALWAYS INCLUDE. If the recent messages contain a name, term, or relational descriptor that matches an entry's title or one of its keys, exactly or as an obvious variant, you MUST include that entry. Keys may be proper names (e.g. "Captain Reyes"), aliases (e.g. "the Captain"), or relational descriptors (e.g. "his mother", "the mayor's wife", "Tom's brother") — a match against ANY of them counts. Include the entry even if you are unsure how the entity fits the scene, even if it is only being asked about ("Who is X?", "Is that really X?", "Do you know X?"), even if the entity is not physically present, and even if a character in the chat gives a vague, uncertain, mistaken, or contradictory answer. An explicit mention is decisive — do not reason your way out of it. Match EACH distinct mention to its own entry: if a message names or asks about two different people, include the entry for both.
+1. EXPLICIT MATCH — ALWAYS INCLUDE. If the recent messages contain a name, term, or relational descriptor that matches an entry's title or one of its keys, exactly or as an obvious variant, you MUST include that entry (provided its secondary-key condition holds). Keys may be proper names (e.g. "Captain Reyes"), aliases (e.g. "the Captain"), or relational descriptors (e.g. "his mother", "the mayor's wife", "Tom's brother") — a match against ANY of them counts. Include the entry even if you are unsure how the entity fits the scene, even if it is only being asked about ("Who is X?", "Is that really X?", "Do you know X?"), even if the entity is not physically present, and even if a character in the chat gives a vague, uncertain, mistaken, or contradictory answer. An explicit mention is decisive — do not reason your way out of it. Match EACH distinct mention to its own entry: if a message names or asks about two different people, include the entry for both.
 
 2. NAMED SUBJECT IN PLAY. Include an entry when its named subject (character, place, item, faction, concept) is in play, including via a clear synonym (for example "stallion" activates a "horse" entry).
 
 3. AUTHOR'S NOTE & SCENE CONTEXT. If an author's note or scene context is provided, weigh it heavily — it names the current location, active characters, user persona, and present cast that are in play. An entry whose named subject is listed as present in the scene should be included even if it is not mentioned in the recent messages.
 
-4. GENERIC-WORD GUARD. Do NOT include an entry only because one of its keys is a common word used generically. For example an entry "Excalibur" whose key is "sword" must NOT fire on "I drew my sword" — that is a generic sword, not the named one. A proper name or specific relational descriptor is never a generic word, so this guard can never override rule 1. Use secondary keys to settle borderline generic cases.
+4. GENERIC-WORD GUARD. Do NOT include an entry only because one of its keys is a common word used generically. For example an entry "Excalibur" whose key is "sword" must NOT fire on "I drew my sword" — that is a generic sword, not the named one. A proper name or specific relational descriptor is never a generic word, so this guard can never override rule 1.
 
 5. WEAK MATCHES — WHEN IN DOUBT, EXCLUDE. For vague, thematic, or generic matches you are unsure about, leave them out; false positives waste budget. This applies only to weak matches and never to an explicit match (rule 1).
 
@@ -262,9 +262,19 @@ const defaultGlobalScanData = Object.freeze({
  */
 class WorldInfoBuffer {
     /**
-     * @type {Map<string, object>} Map of entries that need to be activated no matter what
+     * @type {Map<string, object>} Entries that need to be activated no matter what, waiting for the next scan to pick them up
      */
     static externalActivations = new Map();
+
+    /**
+     * @type {Map<string, object>} Entries that need to be activated no matter what in this scan
+     */
+    #activations = new Map();
+
+    /**
+     * @type {boolean} Match recursed text even when the global scan depth is 0
+     */
+    #recurseWithoutChat = false;
 
     /**
      * @type {WIGlobalScanData} Chat independent data to be scanned, such as persona and character descriptions
@@ -343,6 +353,9 @@ class WorldInfoBuffer {
     get(entry, scanState) {
         let depth = entry.scanDepth ?? this.getDepth();
         if (depth <= this.#startDepth) {
+            if (this.#recurseWithoutChat && scanState === scan_state.RECURSION && (entry.scanDepth ?? null) === null) {
+                return this.#recurseBuffer.map(x => '\x01' + x).join('\n');
+            }
             return '';
         }
 
@@ -473,14 +486,35 @@ class WorldInfoBuffer {
      * @returns {object|undefined} the external version if the entry is forcefully activated, undefined otherwise
      */
     getExternallyActivated(entry) {
-        return WorldInfoBuffer.externalActivations.get(`${entry.world}.${entry.uid}`);
+        return this.#activations.get(`${entry.world}.${entry.uid}`);
     }
 
     /**
-     * Clean-up the external effects for entries.
+     * Activate an entry in this scan no matter what.
+     * @param {object} entry WI entry to activate
      */
-    resetExternalEffects() {
-        WorldInfoBuffer.externalActivations = new Map();
+    activate(entry) {
+        this.#activations.set(`${entry.world}.${entry.uid}`, entry);
+    }
+
+    /**
+     * Take over the external activations that are waiting. Scans can overlap (a token count runs
+     * while the LLM filter waits for its reply), so each keeps its own and a dry run only copies them.
+     * @param {boolean} isDryRun Whether this is a dry run
+     */
+    takeExternalActivations(isDryRun) {
+        WorldInfoBuffer.externalActivations.forEach(entry => this.activate(entry));
+        if (!isDryRun) {
+            WorldInfoBuffer.externalActivations = new Map();
+        }
+    }
+
+    /**
+     * Let recursed text be matched while the global scan depth is 0. The LLM filter reads the chat
+     * itself, so a scan depth of 0 doesn't have to rule out recursion there.
+     */
+    allowRecursionWithoutChat() {
+        this.#recurseWithoutChat = true;
     }
 
     /**
@@ -887,6 +921,20 @@ export function getWorldInfoSettings() {
     };
 }
 
+/** Sets each LLM key filter setting from a saved value, within its limits. */
+const llmFilterSettings = {
+    world_info_llm_filter_enabled: (value) => world_info_llm_filter_enabled = Boolean(value),
+    world_info_llm_filter_profile: (value) => world_info_llm_filter_profile = String(value ?? ''),
+    world_info_llm_filter_context_messages: (value) => world_info_llm_filter_context_messages = Math.max(1, Math.min(50, Number(value) || 5)),
+    world_info_llm_filter_system_prompt: (value) => world_info_llm_filter_system_prompt = String(value ?? ''),
+    world_info_llm_filter_scene_context: (value) => world_info_llm_filter_scene_context = value === undefined ? true : Boolean(value),
+    world_info_llm_filter_include_content: (value) => world_info_llm_filter_include_content = Boolean(value),
+    world_info_llm_filter_scene_field_max: (value) => world_info_llm_filter_scene_field_max = Math.max(50, Math.min(4000, Number(value) || 600)),
+    world_info_llm_filter_content_snippet_max: (value) => world_info_llm_filter_content_snippet_max = Math.max(20, Math.min(1000, Number(value) || 160)),
+    world_info_llm_filter_shortlist_enabled: (value) => world_info_llm_filter_shortlist_enabled = value === undefined ? true : Boolean(value),
+    world_info_llm_filter_max_candidates: (value) => world_info_llm_filter_max_candidates = Math.max(0, Math.min(2000, Math.floor(Number(value)) || 0)),
+};
+
 /**
  * Updates the world info settings.
  * @param {WorldInfoSettings} settings - Settings object
@@ -912,16 +960,7 @@ export function updateWorldInfoSettings(settings, activeWorldInfo) {
         world_info_max_recursion_steps: (value) => world_info_max_recursion_steps = Number(value),
         world_info_dynamic_at_depth: (value) => world_info_dynamic_at_depth = Boolean(value),
         world_info_dynamic_depth: (value) => world_info_dynamic_depth = clampDynamicDepth(value),
-        world_info_llm_filter_enabled: (value) => world_info_llm_filter_enabled = Boolean(value),
-        world_info_llm_filter_profile: (value) => world_info_llm_filter_profile = String(value ?? ''),
-        world_info_llm_filter_context_messages: (value) => world_info_llm_filter_context_messages = Math.max(1, Math.min(50, Number(value) || 5)),
-        world_info_llm_filter_system_prompt: (value) => world_info_llm_filter_system_prompt = String(value ?? ''),
-        world_info_llm_filter_scene_context: (value) => world_info_llm_filter_scene_context = value === undefined ? true : Boolean(value),
-        world_info_llm_filter_include_content: (value) => world_info_llm_filter_include_content = Boolean(value),
-        world_info_llm_filter_scene_field_max: (value) => world_info_llm_filter_scene_field_max = Math.max(50, Math.min(4000, Number(value) || 600)),
-        world_info_llm_filter_content_snippet_max: (value) => world_info_llm_filter_content_snippet_max = Math.max(20, Math.min(1000, Number(value) || 160)),
-        world_info_llm_filter_shortlist_enabled: (value) => world_info_llm_filter_shortlist_enabled = value === undefined ? true : Boolean(value),
-        world_info_llm_filter_max_candidates: (value) => world_info_llm_filter_max_candidates = Math.max(0, Math.min(2000, Math.floor(Number(value)) || 0)),
+        ...llmFilterSettings,
         // Unused
         world_info: (_value) => { },
     };
@@ -1055,6 +1094,9 @@ export function setWorldInfoSettings(settings, data) {
         world_info_dynamic_at_depth = Boolean(settings.world_info_dynamic_at_depth);
     if (settings.world_info_dynamic_depth !== undefined)
         world_info_dynamic_depth = clampDynamicDepth(settings.world_info_dynamic_depth);
+    for (const [key, setter] of Object.entries(llmFilterSettings)) {
+        if (settings[key] !== undefined) setter(settings[key]);
+    }
 
     // Migrate old settings
     if (world_info_budget > 100) {
@@ -1156,6 +1198,18 @@ export function setWorldInfoSettings(settings, data) {
                 console.log('[WI] WORLDINFO_FORCE_ACTIVATE added entry', entry);
             }
         }
+    });
+
+    // Connection profiles load after these settings, and can change at any time.
+    for (const event of [event_types.EXTENSION_SETTINGS_LOADED, event_types.CONNECTION_PROFILE_CREATED, event_types.CONNECTION_PROFILE_UPDATED]) {
+        eventSource.on(event, () => renderLlmFilterProfileOptions(world_info_llm_filter_profile));
+    }
+    eventSource.on(event_types.CONNECTION_PROFILE_DELETED, (profile) => {
+        if (profile?.id && profile.id === world_info_llm_filter_profile) {
+            world_info_llm_filter_profile = '';
+            saveSettingsDebounced();
+        }
+        renderLlmFilterProfileOptions(world_info_llm_filter_profile);
     });
 
     // Add slash commands
@@ -5114,50 +5168,46 @@ function parseDecorators(content) {
 }
 
 /**
- * Build the candidate pool for the LLM key filter: selective entries with keys, that aren't
- * constant or already controlled by an explicit decorator.
- * @param {object[]} sortedEntries Result of getSortedEntries()
- * @returns {object[]} Subset eligible to be filtered by the LLM
+ * Checks whether an entry applies to the current character, their tags and the persona.
+ * @param {object} entry WI entry
+ * @returns {{ pass: boolean, reason?: string }}
  */
-function getLlmFilterCandidates(sortedEntries) {
-    return sortedEntries.filter(entry => {
-        if (!entry || entry.disable) return false;
-        if (entry.constant) return false;
-        if (Array.isArray(entry.decorators) && (entry.decorators.includes('@@activate') || entry.decorators.includes('@@dont_activate'))) return false;
-        if (!Array.isArray(entry.key) || entry.key.length === 0) return false;
-        if (!entry.world || entry.uid === undefined) return false;
-        return true;
+function checkCharacterFilter(entry) {
+    if (!Array.isArray(entry.characterFilter) || entry.characterFilter.length === 0) {
+        return { pass: true };
+    }
+    const tagKey = getTagKeyForEntity(this_chid);
+    const tagMapEntry = tagKey ? getContext().tagMap[tagKey] : null;
+    return evaluateCharacterFilter(entry.characterFilter, {
+        character: getCharaFilename(),
+        tags: Array.isArray(tagMapEntry) ? tagMapEntry : [],
+        persona: user_avatar,
     });
 }
 
 /**
- * Parse a JSON array of integer indices from raw model output.
- * Tolerant of stray prose; falls back to scanning for digit sequences.
- * @param {string} text Raw model output
- * @param {number} candidateCount Length of the candidate list (for bounds checking)
- * @returns {number[] | null} Sorted unique indices, or null if no parse
+ * Build the candidate pool for the LLM key filter: the entries whose keys would decide whether
+ * they activate in the first pass. Entries that are already on, or can't activate now, are left out.
+ * @param {object[]} sortedEntries Result of getSortedEntries()
+ * @param {WorldInfoBuffer} buffer Buffer of the current scan
+ * @param {WorldInfoTimedEffects} timedEffects Timed effects of the current scan, already checked
+ * @param {string} trigger Generation type
+ * @returns {object[]} Subset eligible to be filtered by the LLM
  */
-function parseLlmFilterIndices(text, candidateCount) {
-    const cleaned = stripReasoningTags(text);
-    let parsed = parseLlmJson(cleaned, 'array')?.value ?? null;
-    if (!parsed) {
-        // Fallback: thinking-model output with no parseable array — last resort, scan
-        // for digit sequences. Operate on the post-strip text so we don't pull numbers
-        // out of the reasoning block.
-        const digits = cleaned.match(/\d+/g);
-        if (!digits) return null;
-        parsed = digits.map(Number);
-    }
-    const seen = new Set();
-    const result = [];
-    for (const v of parsed) {
-        const n = Math.floor(Number(v));
-        if (Number.isFinite(n) && n >= 0 && n < candidateCount && !seen.has(n)) {
-            seen.add(n);
-            result.push(n);
-        }
-    }
-    return result;
+function getLlmFilterCandidates(sortedEntries, buffer, timedEffects, trigger) {
+    return sortedEntries.filter(entry => {
+        if (!entry || entry.disable) return false;
+        if (entry.constant) return false;
+        if (Array.isArray(entry.decorators) && (entry.decorators.includes('@@activate') || entry.decorators.includes('@@dont_activate'))) return false;
+        if (!entry.world || entry.uid === undefined) return false;
+        if (buffer.getExternallyActivated(entry)) return false;
+        // Only a recursion pass can activate these, so they are left to keyword matching.
+        if (entry.delayUntilRecursion) return false;
+        if (Array.isArray(entry.triggers) && entry.triggers.length > 0 && !entry.triggers.includes(trigger)) return false;
+        if (['sticky', 'cooldown', 'delay'].some(type => timedEffects.isEffectActive(/** @type {TimedEffectType} */ (type), entry))) return false;
+        if (!checkCharacterFilter(entry).pass) return false;
+        return expandKeys(entry.key, substituteParams).length > 0;
+    });
 }
 
 /**
@@ -5180,15 +5230,19 @@ function clampForFilterPrompt(text, max) {
  *
  * The Scene Tracker is an optional extension; its data is read defensively from
  * chat metadata so the filter still works when it isn't installed.
+ * @param {object[]} candidates Entries the filter will choose from
+ * @param {WIGlobalScanData} globalScanData Chat independent context of the current scan
+ * @param {string[]} injected Extension prompts that World Info scans
  * @returns {string} Newline-joined context lines (empty string if nothing available)
  */
-function buildLlmFilterSceneContext() {
+function buildLlmFilterSceneContext(candidates, globalScanData, injected) {
     const ctx = getContext();
     const lines = [];
+    const clamp = text => clampForFilterPrompt(substituteParams(String(text || '')), world_info_llm_filter_scene_field_max);
 
     // User persona.
     const personaName = String(name1 || '').trim();
-    const personaDesc = clampForFilterPrompt(substituteParams(String(power_user?.persona_description || '')), world_info_llm_filter_scene_field_max);
+    const personaDesc = clamp(globalScanData.personaDescription || power_user?.persona_description);
     if (personaName || personaDesc) {
         lines.push(`User persona: ${personaName || '(unnamed)'}${personaDesc ? ` — ${personaDesc}` : ''}`);
     }
@@ -5196,24 +5250,39 @@ function buildLlmFilterSceneContext() {
     // Active character, or group cast.
     if (ctx.groupId) {
         const group = (ctx.groups || []).find(g => String(g.id) === String(ctx.groupId));
-        const memberNames = (group?.members || [])
+        const members = (group?.members || [])
             .map(avatar => (ctx.characters || []).find(c => c.avatar === avatar))
-            .filter(Boolean)
-            .map(c => String(c.name || '').trim())
-            .filter(Boolean);
-        if (memberNames.length) lines.push(`Group characters: ${memberNames.join(', ')}.`);
+            .filter(c => String(c?.name || '').trim());
+        if (members.length) lines.push(`Group characters: ${members.map(c => c.name.trim()).join(', ')}.`);
+        // The members share one field's worth of text, so a large group doesn't flood the prompt.
+        const memberMax = Math.max(80, Math.floor(world_info_llm_filter_scene_field_max / Math.max(1, members.length)));
+        for (const c of members) {
+            const summary = clampForFilterPrompt(baseChatReplace(String(c.description || c.personality || ''), name1, c.name), memberMax);
+            if (summary) lines.push(`  ${c.name.trim()} — ${summary}`);
+        }
     } else {
         const char = (ctx.characters || [])[ctx.characterId];
         if (char) {
             const name = String(char.name || '').trim();
             if (name) lines.push(`Active character: ${name}.`);
-            const desc = clampForFilterPrompt(substituteParams(String(char.description || '')), world_info_llm_filter_scene_field_max);
+            const desc = clamp(char.description);
             if (desc) lines.push(`Character description: ${desc}`);
-            const personality = clampForFilterPrompt(substituteParams(String(char.personality || '')), world_info_llm_filter_scene_field_max);
+            const personality = clamp(char.personality);
             if (personality) lines.push(`Character personality: ${personality}`);
-            const scenario = clampForFilterPrompt(substituteParams(String(char.scenario || '')), world_info_llm_filter_scene_field_max);
+            const scenario = clamp(char.scenario);
             if (scenario) lines.push(`Scenario: ${scenario}`);
         }
+    }
+
+    // Fields that only some entries are matched against.
+    if (globalScanData.characterDepthPrompt && candidates.some(e => e.matchCharacterDepthPrompt)) {
+        lines.push(`Character note: ${clamp(globalScanData.characterDepthPrompt)}`);
+    }
+    if (globalScanData.creatorNotes && candidates.some(e => e.matchCreatorNotes)) {
+        lines.push(`Creator's notes: ${clamp(globalScanData.creatorNotes)}`);
+    }
+    for (const prompt of injected) {
+        lines.push(`Additional context: ${clamp(prompt)}`);
     }
 
     // Scene Tracker (world-forge), if present in chat metadata.
@@ -5221,6 +5290,8 @@ function buildLlmFilterSceneContext() {
     if (scene && typeof scene === 'object') {
         const location = String(scene.location || '').trim();
         if (location) lines.push(`Current location: ${location}.`);
+        const time = String(scene.time || '').trim();
+        if (time) lines.push(`Current time: ${time}.`);
         const present = (Array.isArray(scene.present) ? scene.present : [])
             .filter(p => String(p?.name || '').trim());
         if (present.length) {
@@ -5244,91 +5315,50 @@ function buildLlmFilterSceneContext() {
 }
 
 /**
- * When the eligible candidate set is larger than the configured cap, shortlist it
- * down to the most promising entries before sending to the LLM filter. This bounds
- * the filter prompt regardless of world size (many books / many entries), turning
- * the LLM into a precise reranker over a lexically-pruned set.
+ * Run the LLM key filter: ask a small model which entries are semantically relevant to the
+ * recent chat, and activate the chosen ones in the scan's buffer.
  *
- * Scoring is a cheap, case-insensitive substring pass over the same recent context
- * the filter sees (recent messages + author's note + scene context): an entry scores
- * for each of its keys that appears there, primary keys weighted over secondary.
- * Entries with any lexical signal rank first; the original WI sort order breaks ties
- * and fills any remaining budget, so a high-priority entry is never dropped in favour
- * of a same-score lower-priority one. The kept set is returned in original order so
- * the prompt indices stay stable and readable.
- *
- * @param {object[]} candidates Eligible entries (already filtered), in WI sort order
- * @param {string} haystack Lowercased recent-context text to score keys against
- * @param {number} cap Maximum entries to keep (<= 0 or >= length disables shortlisting)
- * @returns {object[]} The kept candidates (<= cap), preserving original order
- */
-function shortlistLlmFilterCandidates(candidates, haystack, cap) {
-    if (!Number.isFinite(cap) || cap <= 0 || candidates.length <= cap) return candidates;
-
-    const scored = candidates.map((entry, index) => {
-        let score = 0;
-        for (const k of (entry.key ?? [])) {
-            const key = String(k ?? '').trim().toLowerCase();
-            if (key && haystack.includes(key)) score += 2;
-        }
-        for (const k of (entry.keysecondary ?? [])) {
-            const key = String(k ?? '').trim().toLowerCase();
-            if (key && haystack.includes(key)) score += 1;
-        }
-        return { entry, index, score };
-    });
-
-    // Highest score first; original WI order (index) breaks ties so priority is kept.
-    scored.sort((a, b) => (b.score - a.score) || (a.index - b.index));
-
-    // Keep the top `cap`, then restore original order for stable prompt indices.
-    return scored.slice(0, cap).sort((a, b) => a.index - b.index).map(s => s.entry);
-}
-
-/**
- * Run the LLM key filter: ask a small model which entries are semantically relevant
- * to the recent chat, then mark the chosen ones as externally activated so the
- * downstream scan picks them up without doing keyword matching.
+ * The model only decides about entries it can judge. Keyword matching still decides for entries
+ * cut by the shortlist, and for those whose keywords appear only in text the model isn't shown
+ * (an older message within the entry's scan depth, or a part cut off by the field limit).
  * @param {object[]} sortedEntries All eligible entries from getSortedEntries()
  * @param {string[]} chat The chat array passed to checkWorldInfo (most-recent-first)
- * @returns {Promise<{ ran: boolean, kept: number, total: number }>} Whether the filter ran and counts for logging
+ * @param {object} scan State of the current scan
+ * @param {WorldInfoBuffer} scan.buffer
+ * @param {WorldInfoTimedEffects} scan.timedEffects
+ * @param {WIGlobalScanData} scan.globalScanData
+ * @param {string[]} scan.injected Extension prompts added to the buffer, without the Author's Note
+ * @returns {Promise<{ kept: number, total: number, rejected: Set<string> }>} Counts for logging, and the keys of the entries the model left out
  */
-async function applyLlmKeyFilter(sortedEntries, chat) {
-    const candidates = getLlmFilterCandidates(sortedEntries);
-    if (candidates.length === 0) return { ran: false, kept: 0, total: 0 };
+async function applyLlmKeyFilter(sortedEntries, chat, { buffer, timedEffects, globalScanData, injected }) {
+    const eligible = getLlmFilterCandidates(sortedEntries, buffer, timedEffects, globalScanData.trigger);
+    if (eligible.length === 0) return { kept: 0, total: 0, rejected: new Set() };
 
     const lastN = Math.max(1, Math.min(50, Number(world_info_llm_filter_context_messages) || 5));
     const recent = (Array.isArray(chat) ? chat.slice(0, lastN) : []).reverse(); // chronological order for the prompt
-    const authorsNote = String(chat_metadata?.[metadata_keys.prompt] ?? '').trim();
+    // The note as it applies to this turn: empty when its interval skips the turn or turns it off,
+    // and with the character's own note already merged in.
+    const authorsNote = shouldWIAddPrompt ? substituteParams(String(getContext().extensionPrompts[NOTE_MODULE_NAME]?.value ?? '')).trim() : '';
+    const sceneContext = world_info_llm_filter_scene_context ? buildLlmFilterSceneContext(eligible, globalScanData, injected) : '';
 
-    const sceneContext = world_info_llm_filter_scene_context ? buildLlmFilterSceneContext() : '';
+    const visibleText = [recent.join('\n'), authorsNote, sceneContext].join('\n');
+    const candidates = eligible.filter(entry => {
+        const hasEvidence = text => hasKeyEvidence(entry, key => buffer.matchKeys(text, key, entry), substituteParams);
+        return hasEvidence(visibleText) || !hasEvidence(buffer.get(entry, scan_state.INITIAL));
+    });
+    if (candidates.length === 0) return { kept: 0, total: 0, rejected: new Set() };
 
-    // Shortlist before sending: a cheap lexical pass over the same recent context the
-    // filter sees, used to cap the candidate list so the prompt stays bounded no matter
-    // how large the world is (many books / many entries). The LLM then reranks the
-    // shortlist precisely. <= 0 disables the cap (send everything, original behaviour).
+    // Bounds the prompt on large worlds. 0 = no cap.
     const shortlistCap = world_info_llm_filter_shortlist_enabled ? (Number(world_info_llm_filter_max_candidates) || 0) : 0;
-    const haystack = [recent.join('\n'), authorsNote, sceneContext].join('\n').toLowerCase();
-    const filtered = shortlistLlmFilterCandidates(candidates, haystack, shortlistCap);
+    const filtered = shortlistCandidates(candidates, () => visibleText, shortlistCap, { expand: substituteParams, parseRegex: parseRegexFromString });
 
-    const includeContent = !!world_info_llm_filter_include_content;
-    const candidateLines = filtered.map((entry, i) => {
-        const title = String(entry.comment || entry.key?.[0] || `entry ${entry.uid}`).slice(0, 80);
-        const keys = JSON.stringify((entry.key ?? []).map(k => String(k).slice(0, 40)));
-        const secondary = JSON.stringify((entry.keysecondary ?? []).map(k => String(k).slice(0, 40)));
-        let line = `[${i}] ${title} — keys: ${keys}, secondary: ${secondary}`;
-        if (includeContent) {
-            const snippet = clampForFilterPrompt(entry.content, world_info_llm_filter_content_snippet_max);
-            if (snippet) line += `, content: ${JSON.stringify(snippet)}`;
-        }
-        return line;
-    }).join('\n');
+    const candidateLines = renderCandidates(filtered, {
+        expand: substituteParams,
+        getSnippet: entry => world_info_llm_filter_include_content ? clampForFilterPrompt(entry.content, world_info_llm_filter_content_snippet_max) : '',
+    });
 
-    const systemPrompt = String(world_info_llm_filter_system_prompt || DEFAULT_LLM_FILTER_PROMPT);
-    const promptParts = [
-        systemPrompt,
-        '',
-    ];
+    const systemPrompt = String(world_info_llm_filter_system_prompt || '').trim() || DEFAULT_LLM_FILTER_PROMPT;
+    const promptParts = [];
     if (sceneContext) {
         promptParts.push(
             'SCENE CONTEXT (who and where — use to resolve pronouns and off-screen but in-play entities):',
@@ -5352,64 +5382,63 @@ async function applyLlmKeyFilter(sortedEntries, chat) {
         '',
         'Reply with only the JSON array of indices to include.',
     );
-    const prompt = promptParts.join('\n');
+    const userPrompt = promptParts.join('\n');
+    // Messages rather than one string: Text Completion profiles only apply their instruct
+    // template and stop strings to messages.
+    const messages = [{ role: 'system', content: systemPrompt }, { role: 'user', content: userPrompt }];
+    const report = (response, error, parsed, meta = {}) => eventSource.emit(event_types.LLM_DECISION_CALL, {
+        kind: 'wi-filter',
+        profileId: world_info_llm_filter_profile,
+        prompt: `${systemPrompt}\n\n${userPrompt}`,
+        response,
+        error,
+        parsed,
+        meta: { candidates: filtered.length, eligible: eligible.length, ...meta },
+    });
 
     let content = '';
     let reasoning = '';
     try {
-        const result = await ConnectionManagerRequestService.sendRequest(world_info_llm_filter_profile, prompt, LLM_FILTER_MAX_TOKENS, { deterministic: true });
+        const result = await ConnectionManagerRequestService.sendRequest(world_info_llm_filter_profile, messages, LLM_FILTER_MAX_TOKENS, { deterministic: true });
         content = (result && typeof result === 'object' && 'content' in result) ? String(result.content ?? '') : '';
         reasoning = (result && typeof result === 'object' && 'reasoning' in result) ? String(result.reasoning ?? '') : '';
     } catch (error) {
-        eventSource.emit(event_types.LLM_DECISION_CALL, {
-            kind: 'wi-filter',
-            profileId: world_info_llm_filter_profile,
-            prompt,
-            response: '',
-            error: error?.message ?? String(error),
-            parsed: null,
-            meta: { candidates: filtered.length, eligible: candidates.length },
-        });
+        report('', error?.message ?? String(error), null);
         throw error;
     }
 
-    const indices = parseLlmFilterIndices(content, filtered.length);
+    const { indices, error } = parseFilterReply(content, filtered.length, reasoning);
 
     if (!indices) {
         // Fail-open: keep nothing extra; let the normal regex scan run instead.
-        const reason = describeUnreadableReply(content, reasoning);
-        console.warn('[WI] LLM filter reply could not be read:', reason, { content, reasoningChars: reasoning.length });
-        eventSource.emit(event_types.LLM_DECISION_CALL, {
-            kind: 'wi-filter',
-            profileId: world_info_llm_filter_profile,
-            prompt,
-            response: content,
-            error: `Could not parse LLM filter response: ${reason}`,
-            parsed: null,
-            meta: { candidates: filtered.length, eligible: candidates.length, reasoningChars: reasoning.length },
-        });
-        throw new Error(`Could not parse LLM filter response. ${reason}`);
+        console.warn('[WI] LLM filter reply could not be read:', error, { content, reasoningChars: reasoning.length });
+        report(content, `Could not parse LLM filter response: ${error}`, null, { reasoningChars: reasoning.length });
+        throw new Error(`Could not parse LLM filter response. ${error}`);
     }
 
+    const rejected = new Set(filtered.map(entry => `${entry.world}.${entry.uid}`));
     for (const i of indices) {
-        const entry = filtered[i];
-        WorldInfoBuffer.externalActivations.set(`${entry.world}.${entry.uid}`, entry);
+        buffer.activate(filtered[i]);
+        rejected.delete(`${filtered[i].world}.${filtered[i].uid}`);
     }
 
-    eventSource.emit(event_types.LLM_DECISION_CALL, {
-        kind: 'wi-filter',
-        profileId: world_info_llm_filter_profile,
-        prompt,
-        response: content,
-        error: null,
-        parsed: {
-            indices,
-            kept: indices.map(i => filtered[i]?.comment || filtered[i]?.key?.[0] || `entry ${filtered[i]?.uid}`),
-        },
-        meta: { candidates: filtered.length, eligible: candidates.length },
+    report(content, null, {
+        indices,
+        kept: indices.map(i => filtered[i]?.comment || filtered[i]?.key?.[0] || `entry ${filtered[i]?.uid}`),
     });
 
-    return { ran: true, kept: indices.length, total: filtered.length };
+    return { kept: indices.length, total: filtered.length, rejected };
+}
+
+/** Whether the user was told that the LLM filter is on without a profile. */
+let llmFilterProfileWarned = false;
+
+function warnLlmFilterWithoutProfile() {
+    console.warn('[WI] LLM filter is enabled but has no connection profile; using regex scan.');
+    if (!llmFilterProfileWarned) {
+        llmFilterProfileWarned = true;
+        toastr.warning(t`Pick an LLM filter profile in the World Info settings. Until then, entries are matched by keywords.`, t`World Info LLM filter has no profile`, { timeOut: 8000 });
+    }
 }
 
 /**
@@ -5455,7 +5484,8 @@ function toggleLlmFilterControls() {
 //MARK: checkWorldInfo
 export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData = defaultGlobalScanData) {
     const context = getContext();
-    let buffer = new WorldInfoBuffer(chat, globalScanData);
+    const buffer = new WorldInfoBuffer(chat, globalScanData);
+    buffer.takeExternalActivations(isDryRun);
 
     console.debug(`[WI] --- START WI SCAN (on ${chat.length} messages, trigger = ${globalScanData.trigger})${isDryRun ? ' (DRY RUN)' : ''} ---`);
 
@@ -5463,11 +5493,13 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
 
     // Add the depth or AN if enabled
     // Put this code here since otherwise, the chat reference is modified
+    const injected = [];
     for (const key of Object.keys(context.extensionPrompts)) {
         if (context.extensionPrompts[key]?.scan) {
             const prompt = await getExtensionPromptByName(key);
             if (prompt) {
                 buffer.addInject(prompt);
+                if (key !== NOTE_MODULE_NAME) injected.push(prompt);
             }
         }
     }
@@ -5489,37 +5521,43 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
 
     console.debug(`[WI] Context size: ${maxContext}; WI budget: ${budget} (max% = ${world_info_budget}%, cap = ${world_info_budget_cap})`);
     const sortedEntries = await getSortedEntries();
+    buffer.takeExternalActivations(isDryRun);
 
-    // LLM key filter: if enabled, ask a small model which selective entries to activate based on
-    // the recent chat context. Chosen entries become externally-activated; the regex scan is then
-    // suppressed (by replacing the buffer with empty content) so it can't add anything more.
-    // Constants, decorators, sticky/cooldown state still apply normally because those paths run
-    // before keyword matching inside the scan loop.
+    const timedEffects = new WorldInfoTimedEffects(chat, sortedEntries, isDryRun);
+
+    timedEffects.checkTimedEffects();
+
+    // LLM key filter: if enabled, a small model takes over the first pass for the entries it is
+    // shown. The ones it picks are activated like external activations. The ones it leaves out
+    // can't activate by keywords in that pass, and if they would have, they stay out for the whole
+    // scan. The rest of the scan (constants, timed effects, groups, recursion, min activations)
+    // works as usual.
     // Skip the LLM filter for "quiet" generations (summarization, vector embeddings,
     // expression classifier, and other background tasks that don't produce visible
     // chat replies). Their prompts typically don't include WI anyway, so running the
     // filter for them just burns tokens and adds latency.
     const isQuietTrigger = globalScanData?.trigger === 'quiet';
+    /** @type {Set<string>} Entries the LLM left out */
+    let llmRejected = new Set();
+    /** @type {Set<string>} Entries the LLM left out although their keywords matched */
+    const llmVetoed = new Set();
 
-    if (world_info_llm_filter_enabled && world_info_llm_filter_profile && !isDryRun && !isQuietTrigger) {
+    if (world_info_llm_filter_enabled && isQuietTrigger) {
+        console.debug('[WI] LLM filter skipped for quiet generation (background task).');
+    } else if (world_info_llm_filter_enabled && !isDryRun && !world_info_llm_filter_profile) {
+        warnLlmFilterWithoutProfile();
+    } else if (world_info_llm_filter_enabled && !isDryRun) {
         try {
-            const stats = await applyLlmKeyFilter(sortedEntries, chat);
-            if (stats.ran) {
-                console.debug(`[WI] LLM filter kept ${stats.kept}/${stats.total} candidates; suppressing regex scan.`);
-                buffer = new WorldInfoBuffer([], { ...defaultGlobalScanData, trigger: globalScanData.trigger });
-            }
+            const result = await applyLlmKeyFilter(sortedEntries, chat, { buffer, timedEffects, globalScanData, injected });
+            llmRejected = result.rejected;
+            buffer.allowRecursionWithoutChat();
+            console.debug(`[WI] LLM filter kept ${result.kept}/${result.total} candidates.`);
         } catch (error) {
             const message = error?.message ?? String(error);
             console.error('[WI] LLM filter failed; falling back to normal regex scan.', error);
             toastr.error(message, t`World Info LLM filter failed — using regex scan`, { timeOut: 8000, preventDuplicates: true });
         }
-    } else if (world_info_llm_filter_enabled && isQuietTrigger) {
-        console.debug('[WI] LLM filter skipped for quiet generation (background task).');
     }
-
-    const timedEffects = new WorldInfoTimedEffects(chat, sortedEntries, isDryRun);
-
-    timedEffects.checkTimedEffects();
 
     if (sortedEntries.length === 0) {
         return { worldInfoBefore: '', worldInfoAfter: '', WIDepthEntries: [], EMEntries: [], ANBeforeEntries: [], ANAfterEntries: [], outletEntries: {}, allActivatedEntries: new Set() };
@@ -5588,18 +5626,10 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
             }
 
             // Check if this entry applies based on character filter (characters, tags, personas)
-            if (Array.isArray(entry.characterFilter) && entry.characterFilter.length > 0) {
-                const tagKey = getTagKeyForEntity(this_chid);
-                const tagMapEntry = tagKey ? context.tagMap[tagKey] : null;
-                const filterResult = evaluateCharacterFilter(entry.characterFilter, {
-                    character: getCharaFilename(),
-                    tags: Array.isArray(tagMapEntry) ? tagMapEntry : [],
-                    persona: user_avatar,
-                });
-                if (!filterResult.pass) {
-                    log(`filtered out by character filter (${filterResult.reason})`);
-                    continue;
-                }
+            const characterFilterResult = checkCharacterFilter(entry);
+            if (!characterFilterResult.pass) {
+                log(`filtered out by character filter (${characterFilterResult.reason})`);
+                continue;
             }
 
             const isSticky = timedEffects.isEffectActive('sticky', entry);
@@ -5667,6 +5697,22 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
                 continue;
             }
 
+            const entryKey = `${entry.world}.${entry.uid}`;
+            if (llmVetoed.has(entryKey)) {
+                log('suppressed by LLM filter');
+                continue;
+            }
+
+            /** Activates the entry for its keywords, unless the LLM filter left it out in this pass. */
+            function activateByKeywords() {
+                if (scanState === scan_state.INITIAL && llmRejected.has(entryKey)) {
+                    log('keywords matched, but left out by LLM filter');
+                    llmVetoed.add(entryKey);
+                    return;
+                }
+                activatedNow.add(entry);
+            }
+
             // Cache the text to scan before the loop, it won't change its content
             const textToScan = buffer.get(entry, scanState);
 
@@ -5690,7 +5736,7 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
             if (!hasSecondaryKeywords) {
                 // Handle cases where secondary is empty
                 log('activated by primary key match', primaryKeyMatch);
-                activatedNow.add(entry);
+                activateByKeywords();
                 continue;
             }
 
@@ -5744,7 +5790,7 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
             }
 
             // Success logging was already done inside the function, so just add the entry
-            activatedNow.add(entry);
+            activateByKeywords();
             continue;
         }
 
@@ -5925,6 +5971,7 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
             timedEffects,
         };
         await eventSource.emit(event_types.WORLDINFO_SCAN_DONE, args);
+        buffer.takeExternalActivations(isDryRun);
 
         // Some fields are allowed to be changed by listeners, those will be handled here manually. They can be updated via changed the args from the listeners.
         // Any array provided directly can be modified by updating it's elements, adding or removing elements. This has to be done consistently.
@@ -6025,7 +6072,6 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
     }
 
     timedEffects.setTimedEffects(Array.from(allActivatedEntries.values()));
-    buffer.resetExternalEffects();
     timedEffects.cleanUp();
 
     console.log(`[WI] ${isDryRun ? 'Hypothetically adding' : 'Adding'} ${allActivatedEntries.size} entries to prompt`, Array.from(allActivatedEntries.values()));

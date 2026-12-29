@@ -1,0 +1,186 @@
+import { test, expect } from '@playwright/test';
+import { testSetup } from './frontent-test-utils.js';
+
+test.describe('World Info LLM Key Filter', () => {
+    test.beforeEach(testSetup.awaitST);
+
+    /**
+     * Runs one scan with a fake model.
+     * @param {import('@playwright/test').Page} page
+     * @param {object} options
+     * @param {object[]} options.entries Lorebook entries; `comment` names them in the result
+     * @param {string[]} options.chat Newest message first
+     * @param {string[]|string} [options.pick] Titles the model selects, or its raw reply
+     * @param {object} [options.settings] World Info settings
+     * @param {object} [options.globalScanData]
+     * @param {string} [options.force] Title of an entry to force-activate before the scan
+     * @param {boolean} [options.overlap] Run a dry scan while the model is answering
+     * @param {string} [options.note] Author's Note in effect
+     */
+    function scan(page, options) {
+        return page.evaluate(async ({ entries, chat, pick = [], settings = {}, globalScanData = {}, force, overlap, note }) => {
+            const { eventSource, event_types } = await import('./scripts/events.js');
+            const { ConnectionManagerRequestService } = await import('./scripts/extensions/shared.js');
+            const { checkWorldInfo, updateWorldInfoSettings } = await import('./scripts/world-info.js');
+            updateWorldInfoSettings({
+                world_info_depth: 2, world_info_recursive: false, world_info_min_activations: 0, world_info_use_group_scoring: false,
+                world_info_llm_filter_enabled: true, world_info_llm_filter_profile: 'fake', world_info_llm_filter_context_messages: 5,
+                world_info_llm_filter_system_prompt: '', ...settings,
+            });
+            const book = () => entries.map((entry, uid) => ({ world: 'Test book', uid, key: [], order: 100 - uid, content: entry.comment, ...entry }));
+            const addEntries = ({ globalLore }) => { globalLore.push(...book()); };
+            eventSource.on(event_types.WORLDINFO_ENTRIES_LOADED, addEntries);
+
+            let prompt = null;
+            let dry = null;
+            const names = result => [...result.allActivatedEntries].map(e => e.comment).sort();
+            const data = { trigger: 'normal', ...globalScanData };
+            const original = ConnectionManagerRequestService.sendRequest;
+            ConnectionManagerRequestService.sendRequest = async (_profile, messages) => {
+                prompt = messages;
+                if (overlap) dry = names(await checkWorldInfo(chat, 100000, true, data));
+                if (typeof pick === 'string') return { content: pick };
+                const lines = messages[1].content.split('\n');
+                return { content: JSON.stringify(pick.map(title => Number(lines.find(l => l.includes(`] ${title} —`))?.match(/^\[(\d+)/)[1]))) };
+            };
+            try {
+                if (force) await eventSource.emit(event_types.WORLDINFO_FORCE_ACTIVATE, book().filter(e => e.comment === force));
+                if (note) {
+                    const { extension_prompts, chat_metadata } = await import('./script.js');
+                    chat_metadata.note_prompt = note;
+                    extension_prompts['2_floating_prompt'] = { value: '', position: 1, depth: 4 };
+                }
+                const result = await checkWorldInfo(chat, 100000, false, data);
+                return { active: names(result), system: prompt?.[0].content, roles: prompt?.map(m => m.role), user: prompt?.[1].content ?? '', dry };
+            } finally {
+                ConnectionManagerRequestService.sendRequest = original;
+                eventSource.removeListener(event_types.WORLDINFO_ENTRIES_LOADED, addEntries);
+            }
+        }, options);
+    }
+
+    test('settings are loaded, and the profile list follows the profiles', async ({ page }) => {
+        const saved = {
+            world_info_llm_filter_enabled: true, world_info_llm_filter_profile: 'prof-1', world_info_llm_filter_context_messages: 12,
+            world_info_llm_filter_system_prompt: 'custom prompt', world_info_llm_filter_scene_context: false, world_info_llm_filter_include_content: true,
+            world_info_llm_filter_scene_field_max: 1200, world_info_llm_filter_content_snippet_max: 300,
+            world_info_llm_filter_shortlist_enabled: false, world_info_llm_filter_max_candidates: 75,
+        };
+        const result = await page.evaluate(async (saved) => {
+            const { eventSource, event_types } = await import('./scripts/events.js');
+            const { extension_settings } = await import('./scripts/extensions.js');
+            const { getWorldInfoSettings, setWorldInfoSettings } = await import('./scripts/world-info.js');
+            const selected = () => window['jQuery']('#world_info_llm_filter_profile').val();
+            setWorldInfoSettings(structuredClone(saved), {});
+            const loaded = Object.fromEntries(Object.entries(getWorldInfoSettings()).filter(([key]) => key in saved));
+            const profile = { id: 'prof-1', name: 'One' };
+            extension_settings.connectionManager.profiles.push(profile);
+            await eventSource.emit(event_types.CONNECTION_PROFILE_CREATED, profile);
+            const created = selected();
+            extension_settings.connectionManager.profiles.pop();
+            await eventSource.emit(event_types.CONNECTION_PROFILE_DELETED, profile);
+            return { loaded, created, deleted: selected(), profile: getWorldInfoSettings().world_info_llm_filter_profile };
+        }, saved);
+        expect(result.loaded).toEqual(saved);
+        expect(result.created).toBe('prof-1');
+        expect(result.deleted).toBe('');
+        expect(result.profile).toBe('');
+    });
+
+    test('the model picks by meaning and can leave out a keyword match', async ({ page }) => {
+        const result = await scan(page, {
+            entries: [{ comment: 'Horse', key: ['horse'] }, { comment: 'Excalibur', key: ['sword'] }],
+            chat: ['The stallion shied from my sword.'], pick: ['Horse'], settings: { world_info_llm_filter_system_prompt: '   ' },
+        });
+        expect(result.active).toEqual(['Horse']);
+        expect(result.roles).toEqual(['system', 'user']);
+        expect(result.system).toContain('You are a relevance filter');
+    });
+
+    test('an unusable reply falls back to keywords', async ({ page }) => {
+        for (const pick of ['["Anna"]', '[99]', '[0, 1', 'None of the 1 entries match.']) {
+            const result = await scan(page, { entries: [{ comment: 'Anna', key: ['Anna'] }, { comment: 'Zoe', key: ['Zoe'] }], chat: ['Anna walked in.'], pick });
+            expect(result.active).toEqual(['Anna']);
+        }
+    });
+
+    test('recursion adds newly mentioned entries but not the ones the model left out', async ({ page }) => {
+        const entries = [
+            { comment: 'Tavern', key: ['tavern'], content: 'A secret_word is carved here, next to a sword.' },
+            { comment: 'Secret', key: ['secret_word'] },
+            { comment: 'Excalibur', key: ['sword'] },
+            { comment: 'Delayed', key: ['carved'], delayUntilRecursion: 1 },
+            { comment: 'Idle', key: ['dragon'], delayUntilRecursion: 1 },
+        ];
+        const options = { entries, chat: ['I drew my sword in the tavern.'], pick: ['Tavern'] };
+        const result = await scan(page, { ...options, settings: { world_info_recursive: true } });
+        expect(result.active).toEqual(['Delayed', 'Secret', 'Tavern']);
+        expect(result.user).not.toContain('Delayed');
+
+        const depthZero = await scan(page, { ...options, chat: ['The tavern.'], settings: { world_info_recursive: true, world_info_depth: 0 } });
+        expect(depthZero.active).toEqual(['Delayed', 'Excalibur', 'Secret', 'Tavern']);
+    });
+
+    test('min activations and group scoring still see the chat', async ({ page }) => {
+        const older = await scan(page, {
+            entries: [{ comment: 'Lake', key: ['lake'] }, { comment: 'Mill', key: ['mill'] }],
+            chat: ['Hello.', 'Past the mill.', 'Along the lake.'], pick: [], settings: { world_info_depth: 1, world_info_min_activations: 2 },
+        });
+        expect(older.active).toEqual(['Lake', 'Mill']);
+
+        for (let i = 0; i < 8; i++) {
+            const grouped = await scan(page, {
+                entries: [{ comment: 'OneKey', key: ['red'], group: 'g' }, { comment: 'ThreeKeys', key: ['red', 'green', 'blue'], group: 'g' }],
+                chat: ['red green blue'], pick: ['OneKey', 'ThreeKeys'], settings: { world_info_use_group_scoring: true },
+            });
+            expect(grouped.active).toEqual(['ThreeKeys']);
+        }
+    });
+
+    test('an overlapping dry run does not take forced activations', async ({ page }) => {
+        const result = await scan(page, { entries: [{ comment: 'Rag', key: ['zzz'] }, { comment: 'Other', key: ['yyy'] }], chat: ['Hi.'], force: 'Rag', overlap: true });
+        expect(result.active).toEqual(['Rag']);
+        const next = await scan(page, { entries: [{ comment: 'Rag', key: ['zzz'] }], chat: ['Hi.'] });
+        expect(next.active).toEqual([]);
+    });
+
+    test('entries that keywords cannot activate now are not sent', async ({ page }) => {
+        const result = await scan(page, {
+            entries: [
+                { comment: 'Normal', key: ['aaa'] },
+                { comment: 'WrongTrigger', key: ['aaa'], triggers: ['swipe'] },
+                { comment: 'Waiting', key: ['aaa'], delay: 50 },
+                { comment: 'Blank', key: [''] },
+                { comment: 'OtherCharacter', key: ['aaa'], characterFilter: [{ type: 'character', name: 'Nobody', state: 'oneOf' }] },
+            ],
+            chat: ['Hi.'],
+        });
+        expect(result.user).toContain('[0] Normal');
+        expect(result.user).not.toMatch(/WrongTrigger|Waiting|Blank|OtherCharacter/);
+    });
+
+    test('keywords decide for entries cut from the list or found only in text the model is not shown', async ({ page }) => {
+        const chat = ['One.', 'Two.', 'Three.', 'The old_mention is here.'];
+        const deep = await scan(page, {
+            entries: [{ comment: 'Deep', key: ['old_mention'], scanDepth: 10 }, { comment: 'Plain', key: ['zzz'] }],
+            chat, settings: { world_info_llm_filter_context_messages: 2 },
+        });
+        expect(deep.active).toEqual(['Deep']);
+
+        const cut = await scan(page, {
+            entries: [{ comment: 'First', key: ['alpha'] }, { comment: 'Second', key: ['beta'] }],
+            chat: ['alpha beta'], pick: ['First'], settings: { world_info_llm_filter_max_candidates: 1, world_info_llm_filter_shortlist_enabled: true },
+        });
+        expect(cut.active).toEqual(['First', 'Second']);
+        await scan(page, { entries: [], chat: ['x'], settings: { world_info_llm_filter_max_candidates: 200 } });
+    });
+
+    test('the prompt leaves out a disabled note and includes matched character fields', async ({ page }) => {
+        const result = await scan(page, {
+            entries: [{ comment: 'Entry', key: ['zzz'], matchCreatorNotes: true }], chat: ['Hi.'], note: 'STALE_NOTE',
+            globalScanData: { creatorNotes: 'CREATOR_TEXT', characterDepthPrompt: 'DEPTH_TEXT' },
+        });
+        expect(result.user).toContain('CREATOR_TEXT');
+        expect(result.user).not.toMatch(/STALE_NOTE|DEPTH_TEXT/);
+    });
+});

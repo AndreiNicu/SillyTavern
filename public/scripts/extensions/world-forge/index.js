@@ -6,7 +6,7 @@ import { isDirectorCharacter } from '../../group-chats.js';
 import { isLeakedReply } from '../npc-memory/reasoning.js';
 import { parseLlmJson, describeUnreadableReply } from '../../llm-json.js';
 import { applyScanToRoster, buildCastIds, castPromptLines, forgetScanned, isReply, locationChanged, plausibleDayAdvance } from './scene-roster.js';
-import { MAX_TEMP_NPCS, TEMP_NPC_LIMITS, findTempNpc, normalizeTempNpcs, parseTempNpcImport, saveTempNpc, savedTempNpc, tempNpcLines } from './temp-npcs.js';
+import { MAX_TEMP_NPCS, TEMP_NPC_LIMITS, findTempNpc, hasFieldsToSuggest, normalizeTempNpcs, parseTempNpcImport, saveTempNpc, savedTempNpc, suggestedFields, tempNpcLines, tempNpcSuggestPrompt } from './temp-npcs.js';
 import {
     loadWorldInfo,
     saveWorldInfo,
@@ -331,16 +331,17 @@ function buildScanTranscript() {
  * Run a single secondary-LLM request via the WI LLM filter connection profile.
  * @param {string} prompt
  * @param {number} maxTokens
+ * @param {{deterministic?: boolean}} [options]  `deterministic: false` keeps the profile's own samplers, for creative answers.
  * @returns {Promise<{profileId: string, prompt: string, content: string, reasoning: string}>}
  *   The raw reply: `content` is the answer (reasoning tags still in it, if the
  *   model wrote them inline), `reasoning` is what the API returned separately.
  */
-async function callSmallLlm(prompt, maxTokens) {
+async function callSmallLlm(prompt, maxTokens, { deterministic = true } = {}) {
     const profileId = String(world_info_llm_filter_profile || '');
     if (!profileId) {
         throw new Error('No Connection Profile set. Configure it under World Info → "LLM Filter".');
     }
-    const result = await ConnectionManagerRequestService.sendRequest(profileId, prompt, maxTokens, { deterministic: true });
+    const result = await ConnectionManagerRequestService.sendRequest(profileId, prompt, maxTokens, { deterministic });
     const field = key => ((result && typeof result === 'object' && key in result) ? String(result[key] ?? '') : '');
     return { profileId, prompt, content: field('content'), reasoning: field('reasoning') };
 }
@@ -553,6 +554,7 @@ async function migrateOwnedBookToConstant() {
 // ---------------------------------------------------------------------------
 const SCENE_META_KEY = 'world_forge_scene';
 const SCENE_EXTRACT_MAX_TOKENS = 10000;
+const TEMP_NPC_SUGGEST_MAX_TOKENS = 10000;
 
 /** @typedef {{name: string, role: 'user'|'character'|'npc', health?: string, condition?: string, clothing?: string, mood?: string, lastLocation?: string, missesScans?: number}} ScenePerson */
 /** @typedef {{name: string, days: number, note?: string}} BodyCyclePhase */
@@ -3261,16 +3263,19 @@ const SCENE_WINDOW_HTML = `
                 <div id="wf_temp_list" class="wf_scene_list"></div>
                 <input id="wf_temp_name" class="text_pole" type="text" maxlength="${TEMP_NPC_LIMITS.name}" placeholder="Name" />
                 <input id="wf_temp_aliases" class="text_pole" type="text" placeholder="Other names, with commas (optional)" />
+                <input id="wf_temp_age" class="text_pole" type="text" maxlength="${TEMP_NPC_LIMITS.age}" placeholder="Age (optional)" />
                 <input id="wf_temp_role" class="text_pole" type="text" maxlength="${TEMP_NPC_LIMITS.roleHint}" placeholder="Role, e.g. building inspector (optional)" />
                 <textarea id="wf_temp_personality" class="text_pole" rows="2" maxlength="${TEMP_NPC_LIMITS.personality}" placeholder="Personality"></textarea>
+                <textarea id="wf_temp_voice" class="text_pole" rows="2" maxlength="${TEMP_NPC_LIMITS.voice}" placeholder="Voice: how they talk"></textarea>
                 <textarea id="wf_temp_ideas" class="text_pole" rows="2" maxlength="${TEMP_NPC_LIMITS.ideas}" placeholder="Ideas: what they want or may do"></textarea>
                 <div class="wf_temp_actions">
                     <div id="wf_temp_save" class="menu_button">Add to chat and scene</div>
+                    <div id="wf_temp_suggest" class="menu_button" title="Fill empty fields from recent messages, using the LLM Filter Connection Profile" data-i18n="[title]Fill empty fields from recent messages, using the LLM Filter Connection Profile;Suggest profile">Suggest profile</div>
                     <div id="wf_temp_cancel" class="menu_button" style="display:none;" data-i18n="Cancel">Cancel</div>
                 </div>
                 <details>
                     <summary data-i18n="Import">Import</summary>
-                    <textarea id="wf_temp_import" class="text_pole" rows="4" placeholder="JSON, or lines:&#10;Name: Marta Kowalski&#10;Role: building inspector&#10;Personality: …&#10;Ideas: …"></textarea>
+                    <textarea id="wf_temp_import" class="text_pole" rows="4" placeholder="JSON, or lines:&#10;Name: Marta Kowalski&#10;Age: 54&#10;Role: building inspector&#10;Personality: …&#10;Voice: …&#10;Ideas: …"></textarea>
                     <div class="wf_temp_actions"><div id="wf_temp_import_run" class="menu_button" data-i18n="Import">Import</div></div>
                 </details>
             </details>
@@ -3430,8 +3435,9 @@ const SCENE_CSS = `
 .wf_temp_npcs summary { cursor: pointer; user-select: none; }
 .wf_temp_npcs .wf_scene_list { margin: 6px 0; }
 .wf_temp_npcs .text_pole { width: 100%; box-sizing: border-box; }
-.wf_temp_actions { display: flex; gap: 6px; }
+.wf_temp_actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .wf_temp_actions .menu_button { white-space: nowrap; }
+#wf_temp_suggest.wf_scene_busy { opacity: 0.5; pointer-events: none; }
 .wf_scene_roster_controls { display: flex; gap: 6px; align-items: center; }
 .wf_scene_roster_controls .text_pole { flex: 1 1 auto; min-width: 0; }
 .wf_scene_names_only { display: flex; align-items: center; gap: 6px; font-size: 0.82em; opacity: 0.85; cursor: pointer; }
@@ -3866,10 +3872,14 @@ function renderPresent() {
 // Rules and storage format: temp-npcs.js.
 
 /** Fields of the add/edit form, by input id. */
-const TEMP_NPC_INPUTS = { name: '#wf_temp_name', roleHint: '#wf_temp_role', personality: '#wf_temp_personality', ideas: '#wf_temp_ideas', aliases: '#wf_temp_aliases' };
+const TEMP_NPC_INPUTS = { name: '#wf_temp_name', age: '#wf_temp_age', roleHint: '#wf_temp_role', personality: '#wf_temp_personality', voice: '#wf_temp_voice', ideas: '#wf_temp_ideas', aliases: '#wf_temp_aliases' };
 
 /** Id of the temporary NPC the form edits, '' while it adds a new one. */
 let editedTempNpc = '';
+/** Counts how often the form was filled anew, so a late suggestion is not put into somebody else's. */
+let tempNpcFormCount = 0;
+/** What the last suggestion put into the form. Unchanged, it may be replaced by the next one. */
+let suggestedTempNpc = {};
 
 /** The temporary NPC a person in the scene is, or null. The player never is one, whatever their persona is called. */
 function tempNpcOf(person, scene) {
@@ -3935,6 +3945,8 @@ async function storeTempNpcs(items, { id = '', enter = false, person: extra } = 
 /** Fill the form to edit somebody, or empty it to add a new one. */
 function fillTempNpcForm(npc = null) {
     editedTempNpc = npc?.id ?? '';
+    tempNpcFormCount++;
+    suggestedTempNpc = {};
     for (const [field, selector] of Object.entries(TEMP_NPC_INPUTS)) {
         const value = npc?.[field] ?? '';
         $(selector).val(Array.isArray(value) ? value.join(', ') : value);
@@ -3943,8 +3955,67 @@ function fillTempNpcForm(npc = null) {
     $('#wf_temp_cancel').toggle(!!npc);
 }
 
+/** The add/edit form as it stands. */
+function readTempNpcForm() {
+    return Object.fromEntries(Object.entries(TEMP_NPC_INPUTS).map(([field, selector]) => [field, String($(selector).val() ?? '')]));
+}
+
+/** The form without what the last suggestion put there: only what the user decided. */
+function typedTempNpcFields() {
+    return Object.fromEntries(Object.entries(readTempNpcForm())
+        .map(([field, value]) => [field, value === suggestedTempNpc[field] ? '' : value]));
+}
+
+/** Let the side LLM fill the empty fields of the form. Nothing is saved. */
+async function onTempNpcSuggest() {
+    const $button = $('#wf_temp_suggest');
+    if ($button.hasClass('wf_scene_busy')) return;
+    const formCount = tempNpcFormCount;
+    const isSameForm = () => formCount === tempNpcFormCount;
+    const busyText = 'Writing a profile…';
+    // Keeps a message that saving the form has shown meanwhile.
+    const abandon = () => { if ($sceneStatus?.text() === busyText) setSceneStatus(''); };
+    $button.addClass('wf_scene_busy');
+    setSceneStatus(busyText);
+    try {
+        if (!getCurrentChatId()) throw new Error('Open a chat first.');
+        const transcript = buildRecentTranscript();
+        if (!transcript) throw new Error('No messages to read in this chat.');
+        await refreshWorldCast();
+        if (!isSameForm()) return abandon();
+        const scene = getSceneData();
+        const { npcs, userName, ownCards } = getRosterContext();
+        const known = typedTempNpcFields();
+        if (!hasFieldsToSuggest(known)) return setSceneStatus('No empty fields to fill.');
+        const prompt = tempNpcSuggestPrompt({
+            known,
+            others: scene.tempNpcs.filter(t => t.id !== editedTempNpc),
+            castNames: [...npcs.map(r => r.displayName), ...(ownCards ?? [String(getActiveCharacter()?.name || '')])],
+            userName,
+            location: scene.location,
+            transcript,
+        });
+        const reply = await callSmallLlm(prompt, TEMP_NPC_SUGGEST_MAX_TOKENS, { deterministic: false });
+        const read = readSmallLlmJson('temp-npc-suggest', reply, 'object');
+        if (!isSameForm()) return abandon();
+        if (read.error) throw new Error(`Could not parse the model reply. ${read.error}`);
+        // The user may have typed on while the model was writing.
+        const now = typedTempNpcFields();
+        if (now.name !== known.name) throw new Error('The name changed; no fields were filled.');
+        const fields = suggestedFields(now, read.value);
+        for (const [field, value] of Object.entries(fields)) $(TEMP_NPC_INPUTS[field]).val(value);
+        Object.assign(suggestedTempNpc, fields);
+        setSceneStatus(Object.keys(fields).length ? 'Profile suggested. Review it, then save.' : 'No empty fields to fill.');
+    } catch (error) {
+        warn('temporary NPC suggestion failed', error);
+        setSceneStatus(error?.message || String(error), true);
+    } finally {
+        $button.removeClass('wf_scene_busy');
+    }
+}
+
 async function onTempNpcSave() {
-    const fields = Object.fromEntries(Object.entries(TEMP_NPC_INPUTS).map(([field, selector]) => [field, $(selector).val()]));
+    const fields = readTempNpcForm();
     const editing = !!editedTempNpc;
     const { saved, problems } = await storeTempNpcs([fields], { id: editedTempNpc, enter: !editing });
     if (saved.length) fillTempNpcForm();
@@ -3989,7 +4060,7 @@ function renderTempNpcs() {
     $list.empty();
     const here = new Set(scene.present.map(p => tempNpcOf(p, scene)));
     for (const npc of scene.tempNpcs) {
-        const about = [npc.roleHint, npc.personality, npc.ideas].filter(Boolean).join(' · ');
+        const about = [npc.age, npc.roleHint, npc.personality, npc.voice, npc.ideas].filter(Boolean).join(' · ');
         const inScene = here.has(npc);
         const button = (action, icon, title, onClick) => $('<div class="menu_button menu_button_icon"></div>')
             .addClass(`wf_temp_${action}`).attr('title', title).append($('<i class="fa-solid"></i>').addClass(icon)).on('click', onClick);
@@ -4010,7 +4081,7 @@ function renderTempNpcs() {
 
 /** `/temp-npc`: add a temporary NPC, or change the given fields of a saved one. */
 async function onTempNpcCommand(args) {
-    const given = { name: args.name, roleHint: args.role, personality: args.personality, ideas: args.ideas, aliases: args.aliases };
+    const given = { name: args.name, age: args.age, roleHint: args.role, personality: args.personality, voice: args.voice, ideas: args.ideas, aliases: args.aliases };
     const fields = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined));
     const existing = getCurrentChatId() ? savedTempNpc(fields.name, getSceneData().tempNpcs) : null;
     const enter = args.scene === undefined ? !existing : isTrueBoolean(String(args.scene));
@@ -4535,6 +4606,7 @@ function initSceneTrackerUI() {
         $('#wf_scene_present_name').on('keydown', (e) => { if (e.key === 'Enter') addPresent(); });
 
         $('#wf_temp_save').on('click', onTempNpcSave);
+        $('#wf_temp_suggest').on('click', onTempNpcSuggest);
         $('#wf_temp_cancel').on('click', () => fillTempNpcForm());
         $('#wf_temp_import_run').on('click', onTempNpcImport);
 
@@ -4598,8 +4670,10 @@ function initSceneTrackerUI() {
                 returns: 'the name of the NPC, or nothing when it was not saved',
                 namedArgumentList: [
                     argument('name', 'their name', { isRequired: true }),
+                    argument('age', 'their age, e.g. "54" or "late forties"'),
                     argument('role', 'what they are, e.g. "building inspector"'),
                     argument('personality', 'how they are'),
+                    argument('voice', 'how they talk'),
                     argument('ideas', 'what they want or may do'),
                     argument('aliases', 'other names, separated by commas'),
                     argument('scene', 'whether to put them in the scene; by default only when they are new', { typeList: [ARGUMENT_TYPE.BOOLEAN] }),

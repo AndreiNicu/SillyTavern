@@ -26,6 +26,8 @@ root):
 
 `SceneData.tempNpcs` holds supporting characters the user added to one chat (`temp-npcs.js`, pure, unit-tested). World-Forge never emits them. They stay out of `worldCast`, so they leave with a location change and never get a body cycle. npc-memory reads the same list (`npc-memory/temp-npcs.js`): **the cast's and the player's names always win on both sides**, so change those rules together. An entry's `id` is kept when it is renamed, because memories are stored under it. In a group, only whoever voices the NPCs gets the profiles.
 
+"Suggest profile" (`onTempNpcSuggest`, prompt in `tempNpcSuggestPrompt`) has the side LLM fill the add/edit form from the recent messages. It never saves, and it replaces only empty fields and its own unchanged suggestions. `age` and `voice` mirror what World-Forge requires of every roster NPC (Architect §7.E); entries saved before those fields existed have them empty.
+
 ## If those expectations actually change, it's a contract change
 
 1. Edit the **canonical** copy in the **World-Forge** repo (`contracts/` there) — never the mirror here.

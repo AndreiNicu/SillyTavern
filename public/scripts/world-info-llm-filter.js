@@ -60,6 +60,23 @@ export function hasKeyEvidence(entry, matches, expand = String) {
     }
 }
 
+/**
+ * Whether the text rules this entry out by a secondary-key condition of the "must be absent" kind.
+ * @param {object} entry
+ * @param {(key: string) => boolean} matches Tests one expanded key against the text
+ * @param {(key: string) => string} expand Macro substitution
+ * @returns {boolean}
+ */
+export function isRuledOut(entry, matches, expand = String) {
+    if (!hasSecondaryKeys(entry)) return false;
+    const secondary = expandKeys(entry.keysecondary, expand);
+    switch (entry.selectiveLogic) {
+        case world_info_logic.NOT_ANY: return secondary.some(matches);
+        case world_info_logic.NOT_ALL: return secondary.length > 0 && secondary.every(matches);
+        default: return false;
+    }
+}
+
 /** Lowercase, straighten curly quotes and collapse whitespace, so equal-looking text compares equal. */
 function normalizeText(text) {
     return String(text ?? '').toLowerCase().replace(/[‘’ʼ]/g, '\'').replace(/[“”]/g, '"').replace(/\s+/g, ' ');
@@ -83,11 +100,22 @@ function findKey(text, key) {
     return /** @type {0|1} */ (found);
 }
 
-/** Count keys, taking variants of one word ("kiss", "kissed", "kissing") as a single hit. */
+/**
+ * True for a stem and its variant: an inflection ("kiss", "kissed"; "stop", "stopping") or a phrase
+ * that starts with it ("Anna", "Anna Smith"), but not an unrelated longer word ("car", "carpet").
+ */
+function isVariant(stem, key) {
+    if (stem.length < 3 || !key.startsWith(stem)) return false;
+    const rest = key.slice(stem.length);
+    if (!WORD_CHAR.test(rest[0] ?? '')) return true;
+    return /^(?:e?s|e?d|ing)$/.test(rest) || (rest[0] === stem[stem.length - 1] && /^.(?:ed|ing)$/.test(rest));
+}
+
+/** Count keys, taking variants of one word as a single hit. */
 function countConcepts(keys) {
     const stems = [];
     for (const key of [...new Set(keys)].sort((a, b) => a.length - b.length)) {
-        if (!stems.some(stem => stem.length >= 3 && key.startsWith(stem))) stems.push(key);
+        if (!stems.some(stem => isVariant(stem, key))) stems.push(key);
     }
     return stems.length;
 }
@@ -95,7 +123,8 @@ function countConcepts(keys) {
 /**
  * Cut the candidates down to `cap`, keeping the ones most likely to be relevant. Entries with a
  * primary key in the text always outrank those with only secondary keys there, and a whole-word
- * match outranks one inside a longer word. World Info order breaks ties.
+ * match outranks one inside a longer word. Secondary keys that must be absent count for nothing.
+ * World Info order breaks ties.
  * @param {object[]} candidates Entries in World Info order
  * @param {(entry: object) => string} getText Text to look for an entry's keys in
  * @param {number} cap Entries to keep; 0 or less keeps all
@@ -127,7 +156,8 @@ export function shortlistCandidates(candidates, getText, cap, { expand = String,
         };
 
         const primary = hits(entry.key);
-        const secondary = hits(hasSecondaryKeys(entry) ? entry.keysecondary : []);
+        const mustBeAbsent = [world_info_logic.NOT_ANY, world_info_logic.NOT_ALL].includes(entry.selectiveLogic);
+        const secondary = hits(hasSecondaryKeys(entry) && !mustBeAbsent ? entry.keysecondary : []);
         const tier = primary.count ? (primary.whole ? 3 : 2) : (secondary.count ? 1 : 0);
         return { entry, index, tier, primary: primary.count, secondary: secondary.count };
     });
@@ -141,11 +171,12 @@ export function shortlistCandidates(candidates, getText, cap, { expand = String,
  * long list shared by several entries is written once and referred to by name.
  * @param {object[]} entries
  * @param {object} [options]
- * @param {(key: string) => string} [options.expand] Macro substitution
+ * @param {(key: string) => string} [options.expand] Macro substitution for keys
+ * @param {(title: string) => string} [options.expandTitle] Macro substitution for titles
  * @param {(entry: object) => string} [options.getSnippet] Content snippet, '' for none
  * @returns {string}
  */
-export function renderCandidates(entries, { expand = String, getSnippet = () => '' } = {}) {
+export function renderCandidates(entries, { expand = String, expandTitle = String, getSnippet = () => '' } = {}) {
     const list = keys => JSON.stringify(expandKeys(keys, expand).map(k => k.slice(0, k.startsWith('/') ? 120 : 40)));
     const secondaryLists = entries.map(entry => hasSecondaryKeys(entry) ? list(entry.keysecondary) : '[]');
 
@@ -157,7 +188,7 @@ export function renderCandidates(entries, { expand = String, getSnippet = () => 
     }
 
     const lines = entries.map((entry, i) => {
-        const title = String(entry.comment || expandKeys(entry.key, expand)[0] || `entry ${entry.uid}`).slice(0, 80);
+        const title = String(expandTitle(entry.comment || '') || expandKeys(entry.key, expand)[0] || `entry ${entry.uid}`).slice(0, 80);
         let line = `[${i}] ${title} — keys: ${list(entry.key)}`;
         const secondary = secondaryLists[i];
         if (secondary !== '[]') {
@@ -175,12 +206,15 @@ export function renderCandidates(entries, { expand = String, getSnippet = () => 
     return lines.join('\n');
 }
 
-const ANSWER_LABEL = /^\W*(?:(?:final|my)\s+)?(?:answer|output|result|selection)\W*$/i;
+/** "Final answer:" and the like, at the start of the line or of a sentence in it. */
+const ANSWER_LABEL = /(?:^|[.!?;]\s)\W*(?:(?:the|my)\s+)?(?:final\s+)?(?:answer|output|result|selection)\W*$/i;
+/** The start of an object that wraps the answer, as in {"indices": [0, 2]}. */
+const ANSWER_WRAPPER = /^[\s*_`>]*\{?\s*"(?:indices|indexes|selected|selection|included?|relevant|entries|answer|output|results?)"\s*:\s*$/i;
 
 /**
  * True when the reply holds several different number lists and the last one isn't clearly the answer,
- * as in "Keep [0], do not include [1]". An array alone on its line, or after a label such as
- * "Final answer:", is clear.
+ * as in "Keep [0], do not include [1]". An array alone on its line, wrapped in an object such as
+ * {"indices": [1]}, or after a label such as "Final answer:", is clear.
  * @param {string} text
  * @returns {boolean}
  */
@@ -191,7 +225,7 @@ function isAmbiguous(text) {
     const end = last.index + last[0].length;
     const before = text.slice(text.lastIndexOf('\n', last.index) + 1, last.index);
     const after = text.slice(end).split('\n')[0];
-    return !(/^\W*$/.test(after) && (/^[\s*_`>]*$/.test(before) || ANSWER_LABEL.test(before)));
+    return !(/^\W*$/.test(after) && (/^[\s*_`>]*$/.test(before) || ANSWER_LABEL.test(before) || ANSWER_WRAPPER.test(before)));
 }
 
 /**

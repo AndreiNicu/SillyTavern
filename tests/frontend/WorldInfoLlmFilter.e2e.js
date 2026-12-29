@@ -124,7 +124,8 @@ test.describe('World Info LLM Key Filter', () => {
     test('min activations and group scoring still see the chat', async ({ page }) => {
         const older = await scan(page, {
             entries: [{ comment: 'Lake', key: ['lake'] }, { comment: 'Mill', key: ['mill'] }],
-            chat: ['Hello.', 'Past the mill.', 'Along the lake.'], pick: [], settings: { world_info_depth: 1, world_info_min_activations: 2 },
+            chat: ['Hello.', 'Past the mill.', 'Along the lake.'], pick: [],
+            settings: { world_info_depth: 1, world_info_min_activations: 2, world_info_llm_filter_context_messages: 1 },
         });
         expect(older.active).toEqual(['Lake', 'Mill']);
 
@@ -135,6 +136,15 @@ test.describe('World Info LLM Key Filter', () => {
             });
             expect(grouped.active).toEqual(['ThreeKeys']);
         }
+    });
+
+    test('min activations do not bring back what the model read and left out', async ({ page }) => {
+        const result = await scan(page, {
+            entries: [{ comment: 'Excalibur', key: ['sword'] }, { comment: 'Lake', key: ['lake'] }],
+            chat: ['Hello.', 'I drew my sword.', 'Past the lake.'], pick: [],
+            settings: { world_info_depth: 1, world_info_min_activations: 2, world_info_llm_filter_context_messages: 2 },
+        });
+        expect(result.active).toEqual(['Lake']);
     });
 
     test('an overlapping dry run does not take forced activations', async ({ page }) => {
@@ -167,6 +177,15 @@ test.describe('World Info LLM Key Filter', () => {
         });
         expect(deep.active).toEqual(['Deep']);
 
+        // "ruined" rules the entry out, but the model can't see it.
+        const castle = { comment: 'IntactCastle', key: ['castle'], keysecondary: ['ruined'], selective: true, selectiveLogic: 2 };
+        const ruled = { chat: ['We saw the castle.', 'Wait.', 'The castle was ruined.'], settings: { world_info_llm_filter_context_messages: 2 } };
+        const hidden = await scan(page, { ...ruled, entries: [{ ...castle, scanDepth: 10 }, { comment: 'Plain', key: ['zzz'] }], pick: '[0]' });
+        expect(hidden.user).not.toContain('IntactCastle');
+        expect(hidden.active).toEqual(['Plain']);
+        const outOfRange = await scan(page, { ...ruled, entries: [castle], pick: ['IntactCastle'] });
+        expect(outOfRange.active).toEqual(['IntactCastle']);
+
         const cut = await scan(page, {
             entries: [{ comment: 'First', key: ['alpha'] }, { comment: 'Second', key: ['beta'] }],
             chat: ['alpha beta'], pick: ['First'], settings: { world_info_llm_filter_max_candidates: 1, world_info_llm_filter_shortlist_enabled: true },
@@ -182,5 +201,46 @@ test.describe('World Info LLM Key Filter', () => {
         });
         expect(result.user).toContain('CREATOR_TEXT');
         expect(result.user).not.toMatch(/STALE_NOTE|DEPTH_TEXT/);
+    });
+
+    test('titles and snippets show names without running other macros', async ({ page }) => {
+        const result = await scan(page, {
+            entries: [{ comment: 'Home of {{user}}', key: ['zzz'], content: '{{user}} lives here. {{setvar::wi_filter_probe::1}}' }],
+            chat: ['Hi.'], settings: { world_info_llm_filter_include_content: true },
+        });
+        const probe = await page.evaluate(async () => {
+            const { chat_metadata, name1 } = await import('./script.js');
+            return { user: name1, variable: chat_metadata.variables?.wi_filter_probe };
+        });
+        expect(result.user).toContain(`Home of ${probe.user} —`);
+        expect(result.user).toContain(`content: "${probe.user} lives here. {{setvar`);
+        expect(probe.variable).toBeUndefined();
+    });
+
+    test('the active character is described by the fields of the scan', async ({ page }) => {
+        await page.evaluate(async () => {
+            const { characters, setCharacterId } = await import('./script.js');
+            characters.push(/** @type {any} */ ({ name: 'Probe', avatar: 'probe.png', description: 'CARD_DESC', scenario: 'CARD_SCENARIO' }));
+            setCharacterId(characters.length - 1);
+        });
+        const result = await scan(page, {
+            entries: [{ comment: 'Entry', key: ['zzz'] }], chat: ['Hi.'], globalScanData: { scenario: 'CHAT_SCENARIO' },
+            settings: { world_info_llm_filter_scene_context: true },
+        });
+        expect(result.user).toContain('Character description: CARD_DESC');
+        expect(result.user).toContain('Scenario: CHAT_SCENARIO');
+        expect(result.user).not.toContain('CARD_SCENARIO');
+    });
+
+    test('the missing-profile warning returns after a profile was in use', async ({ page }) => {
+        const entries = [{ comment: 'Entry', key: ['zzz'] }];
+        const warnings = page.getByText('World Info LLM filter has no profile');
+        const without = { entries, chat: ['Hi.'], settings: { world_info_llm_filter_profile: '' } };
+        await scan(page, without);
+        await scan(page, without);
+        await expect(warnings).toHaveCount(1);
+        await scan(page, { entries, chat: ['Hi.'] });
+        await scan(page, without);
+        await expect(warnings).toHaveCount(2);
     });
 });

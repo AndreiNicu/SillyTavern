@@ -1,7 +1,7 @@
 import { describe, expect, test } from '@jest/globals';
-import { hasKeyEvidence, parseFilterReply, renderCandidates, shortlistCandidates, world_info_logic } from '../public/scripts/world-info-llm-filter.js';
+import { hasKeyEvidence, isRuledOut, parseFilterReply, renderCandidates, shortlistCandidates, world_info_logic } from '../public/scripts/world-info-llm-filter.js';
 
-const { NOT_ANY, AND_ALL } = world_info_logic;
+const { NOT_ALL, NOT_ANY, AND_ALL } = world_info_logic;
 const expand = key => key.replaceAll('{{user}}', 'Robin');
 const parseRegex = key => {
     const match = key.match(/^\/(.+)\/([a-z]*)$/);
@@ -22,6 +22,9 @@ describe('parseFilterReply', () => {
         ['<think>Checking relevance for stallion...\n[0]', [0]],
         ['Draft: [0, 1]\n\n[1]', [1]],
         ['First [0], then:\n**Final answer:** [1, 2]', [1, 2]],
+        ['Checking [0]...\n{"indices": [0, 2]}', [0, 2]],
+        ['Checking [0]...\n```json\n{\n  "indices": [0, 2]\n}\n```', [0, 2]],
+        ['Note: [0] is relevant. Final answer: [0, 2]', [0, 2]],
     ];
     for (const [text, expected] of readable) {
         test(`reads ${JSON.stringify(text)}`, () => {
@@ -37,6 +40,8 @@ describe('parseFilterReply', () => {
         ['numbers in prose', 'None of the 1 entries match.'],
         ['a list of exclusions', 'Keep [0], do not include [1]'],
         ['an exclusion list on its own line', 'Include: [0]\nExclude: [1]'],
+        ['a wrapped exclusion list', 'Keep [0].\n{"excluded": [1]}'],
+        ['an answer that is called wrong', 'Try [0]. Not the answer: [1]'],
         ['an empty reply', ''],
         ['unfinished reasoning', '<think>Maybe [0, 1'],
     ];
@@ -71,6 +76,18 @@ describe('shortlistCandidates', () => {
         expect(pick(entries, 'kissed, kissing by the lake in a boat', 1)).toEqual(['Two']);
     });
 
+    test('different words with the same beginning count separately', () => {
+        const entries = [{ comment: 'One', key: ['lake'] }, { comment: 'Three', key: ['car', 'carpet', 'carnival'] }, { comment: 'Two', key: ['stop', 'stopped', 'boat'] }];
+        expect(pick(entries, 'lake car carpet carnival stop stopped boat', 1)).toEqual(['Three']);
+    });
+
+    test('secondary keys that must be absent do not raise an entry', () => {
+        for (const selectiveLogic of [NOT_ANY, NOT_ALL]) {
+            const entries = [{ comment: 'Neutral', key: ['x'] }, { comment: 'Castle', key: ['castle'], keysecondary: ['ruined'], selectiveLogic }];
+            expect(pick(entries, 'all ruined', 1)).toEqual(['Neutral']);
+        }
+    });
+
     test('macro keys, regex keys and curly apostrophes match', () => {
         const filler = { comment: 'Filler', key: ['nothing'] };
         for (const [key, text] of [['{{user}}', 'Robin waves'], ['/dragon\\w*/i', 'Dragons!'], ['mayor\'s wife', 'the mayor’s wife']]) {
@@ -99,6 +116,11 @@ describe('renderCandidates', () => {
         ]);
     });
 
+    test('expands titles separately from keys', () => {
+        const entry = { comment: 'Home of {{user}}', key: ['home'] };
+        expect(renderCandidates([entry], { expandTitle: expand })).toBe('[0] Home of Robin — keys: ["home"]');
+    });
+
     test('writes a long shared secondary list once', () => {
         const keysecondary = Array.from({ length: 20 }, (_, i) => `keyword${i}`);
         const text = renderCandidates([{ comment: 'A', key: ['a'], keysecondary }, { comment: 'B', key: ['b'], keysecondary }]);
@@ -116,4 +138,14 @@ test('hasKeyEvidence needs the secondary keys that must be present, not those th
     expect(has({ ...entry, selectiveLogic: NOT_ANY }, 'anna kiss')).toBe(true);
     expect(has({ ...entry, selective: false }, 'anna')).toBe(true);
     expect(has(entry, 'kiss')).toBe(false);
+});
+
+test('isRuledOut looks only at secondary keys that must be absent', () => {
+    const out = (selectiveLogic, text, extra = {}) => isRuledOut({ key: ['castle'], keysecondary: ['ruined', 'burnt'], selectiveLogic, ...extra }, key => text.includes(key));
+    expect(out(NOT_ANY, 'ruined')).toBe(true);
+    expect(out(NOT_ANY, 'castle')).toBe(false);
+    expect(out(NOT_ALL, 'ruined')).toBe(false);
+    expect(out(NOT_ALL, 'ruined burnt')).toBe(true);
+    expect(out(AND_ALL, 'ruined burnt')).toBe(false);
+    expect(out(NOT_ANY, 'ruined', { selective: false })).toBe(false);
 });

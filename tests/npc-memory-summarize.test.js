@@ -5,9 +5,11 @@ const metadata = {};
 const openEmptyChat = () => { delete metadata.npcMemory; };
 jest.unstable_mockModule('../public/script.js', () => ({ chat_metadata: metadata, saveMetadata: jest.fn() }));
 jest.unstable_mockModule('../public/scripts/extensions.js', () => ({ saveMetadataDebounced: jest.fn() }));
+const sendRequest = jest.fn(async () => ({ content: 'Anna waited.' }));
+jest.unstable_mockModule('../public/scripts/extensions/shared.js', () => ({ ConnectionManagerRequestService: { sendRequest } }));
 
 const store = await import('../public/scripts/extensions/npc-memory/store.js');
-const { runBatchSummary } = await import('../public/scripts/extensions/npc-memory/summarize.js');
+const { requestLLM, runBatchSummary } = await import('../public/scripts/extensions/npc-memory/summarize.js');
 
 const RECAP = 'maintain Anna\'s memory log';
 const EXTRACT = 'extract any LASTING';
@@ -35,6 +37,13 @@ beforeEach(() => {
     openEmptyChat();
     prompts = [];
     jest.spyOn(console, 'warn').mockImplementation(() => {});
+});
+
+test('a summary profile is asked with the chosen reasoning effort', async () => {
+    for (const summaryReasoning of ['off', '', undefined]) {
+        await expect(requestLLM({}, { summaryProfile: 'side', summaryReasoning }, 'hi', 100, 'Anna')).resolves.toBe('Anna waited.');
+        expect(sendRequest).toHaveBeenLastCalledWith('side', 'hi', 100, { reasoningEffort: summaryReasoning });
+    }
 });
 
 describe('retrying', () => {

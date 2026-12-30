@@ -265,7 +265,7 @@ export async function requestLLM(ctx, settings, prompt, maxTokens, name) {
     if (settings.summaryProfile) {
         try {
             const { ConnectionManagerRequestService } = await import('../shared.js');
-            const out = await ConnectionManagerRequestService.sendRequest(settings.summaryProfile, prompt, maxTokens);
+            const out = await ConnectionManagerRequestService.sendRequest(settings.summaryProfile, prompt, maxTokens, { reasoningEffort: settings.summaryReasoning });
             const text = typeof out === 'string' ? out : (out?.content ?? '');
             if (text && !isErrorNotice(text)) return isEmptyReply(text) ? '' : String(text).trim();
             if (isErrorNotice(text)) {

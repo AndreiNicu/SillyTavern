@@ -228,6 +228,26 @@ function isAmbiguous(text) {
     return !(/^\W*$/.test(after) && (/^[\s*_`>]*$/.test(before) || ANSWER_LABEL.test(before) || ANSWER_WRAPPER.test(before)));
 }
 
+/** Consecutive indices that count as runaway counting, if they also cover half the candidates. */
+const RUNAWAY_MIN_LENGTH = 25;
+
+/**
+ * True when a model has started counting instead of choosing, as in [0, 3, 10, 11, 12, …, 154].
+ * Related entries sit next to each other in the list, so a long run alone is not enough.
+ * @param {Set<number>} indices
+ * @param {number} count Number of candidates sent
+ * @returns {boolean}
+ */
+function isRunaway(indices, count) {
+    const limit = Math.max(RUNAWAY_MIN_LENGTH, count / 2);
+    let run = 0;
+    for (let i = 0; i < count; i++) {
+        run = indices.has(i) ? run + 1 : 0;
+        if (run >= limit) return true;
+    }
+    return false;
+}
+
 /**
  * Read the selected indices out of a filter reply. Anything that isn't clearly a selection is
  * reported as unreadable, so the caller can fall back to keyword matching. An empty array is a
@@ -259,5 +279,6 @@ export function parseFilterReply(text, count, reasoning = '') {
         if (typeof n === 'number' && Number.isInteger(n) && n >= 0 && n < count) indices.add(n);
     }
     if (values.length && !indices.size) return fail('The reply listed no valid entry numbers.');
+    if (isRunaway(indices, count)) return fail('The reply counted through the entries instead of choosing.');
     return { indices: [...indices], error: null };
 }

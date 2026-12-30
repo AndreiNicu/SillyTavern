@@ -54,6 +54,26 @@ describe('parseFilterReply', () => {
     }
 });
 
+describe('parseFilterReply with a reply that counts through the list', () => {
+    const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+    const parse = (indices, count) => parseFilterReply(JSON.stringify(indices), count);
+
+    test('rejects a run over half the candidates', () => {
+        const result = parse([0, 3, 5, 6, 7, ...range(10, 154)], 155);
+        expect(result.indices).toBeNull();
+        expect(result.error).toContain('counted');
+    });
+
+    test('accepts neighbouring entries, large scattered picks and short lists', () => {
+        const profiles = range(40, 71);
+        const scattered = range(0, 154).filter(i => i % 3);
+        const everything = range(0, 23);
+        expect(parse(profiles, 155).indices).toEqual(profiles);
+        expect(parse(scattered, 155).indices).toEqual(scattered);
+        expect(parse(everything, 24).indices).toEqual(everything);
+    });
+});
+
 describe('shortlistCandidates', () => {
     const pick = (entries, text, cap) => shortlistCandidates(entries, () => text, cap, { expand, parseRegex }).map(e => e.comment);
 

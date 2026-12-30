@@ -64,7 +64,7 @@ test.describe('World Info LLM Key Filter', () => {
             world_info_llm_filter_enabled: true, world_info_llm_filter_profile: 'prof-1', world_info_llm_filter_context_messages: 12,
             world_info_llm_filter_system_prompt: 'custom prompt', world_info_llm_filter_scene_context: false, world_info_llm_filter_include_content: true,
             world_info_llm_filter_scene_field_max: 1200, world_info_llm_filter_content_snippet_max: 300,
-            world_info_llm_filter_shortlist_enabled: false, world_info_llm_filter_max_candidates: 75,
+            world_info_llm_filter_shortlist_enabled: false, world_info_llm_filter_max_candidates: 75, world_info_llm_filter_reasoning: 'low',
         };
         const result = await page.evaluate(async (saved) => {
             const { eventSource, event_types } = await import('./scripts/events.js');
@@ -85,6 +85,48 @@ test.describe('World Info LLM Key Filter', () => {
         expect(result.created).toBe('prof-1');
         expect(result.deleted).toBe('');
         expect(result.profile).toBe('');
+    });
+
+    test('the reasoning effort replaces the preset\'s, in each provider\'s terms', async ({ page }) => {
+        const result = await page.evaluate(async () => {
+            const { ChatCompletionService } = await import('./scripts/custom-request.js');
+            const { getPresetManager } = await import('./scripts/preset-manager.js');
+            const presetName = getPresetManager('openai').getAllPresets()[0];
+            const original = ChatCompletionService.sendRequest;
+            ChatCompletionService.sendRequest = async data => data;
+            try {
+                const ask = async (source, reasoningEffort, preset) => {
+                    const data = await ChatCompletionService.processRequest(
+                        { messages: [{ role: 'user', content: 'hi' }], model: 'glm', max_tokens: 10, chat_completion_source: source },
+                        { presetName: preset, reasoningEffort });
+                    return [data.include_reasoning, data.reasoning_effort];
+                };
+                return {
+                    openrouterOff: await ask('openrouter', 'off', presetName), openrouterLow: await ask('openrouter', 'low', presetName),
+                    zaiOff: await ask('zai', 'off', presetName), nanogptOff: await ask('nanogpt', 'off', presetName), nanogptLow: await ask('nanogpt', 'low', presetName),
+                    bareOff: await ask('openrouter', 'off'), bareDefault: await ask('openrouter', ''),
+                };
+            } finally {
+                ChatCompletionService.sendRequest = original;
+            }
+        });
+        expect(result).toEqual({
+            openrouterOff: [false, 'none'], openrouterLow: [true, 'low'], zaiOff: [false, 'min'], nanogptOff: [false, 'none'], nanogptLow: [true, 'low'],
+            bareOff: [false, 'none'], bareDefault: [undefined, undefined],
+        });
+    });
+
+    test('scene details the story has moved past are marked as such', async ({ page }) => {
+        const prompts = [];
+        for (const scannedTo of [1, 3]) {
+            prompts.push(await page.evaluate(async (scannedTo) => {
+                const { chat, chat_metadata } = await import('./script.js');
+                chat.splice(0, chat.length, ...['a', 'b', 'c', 'd'].map(mes => ({ mes, name: 'X' })));
+                chat_metadata.world_forge_scene = { location: 'the bar', scannedTo, present: [] };
+            }, scannedTo).then(() => scan(page, { entries: [{ comment: 'Bar', key: ['bar'] }], chat: ['X: d'] })));
+        }
+        expect(prompts[0].user).toContain('read 3 messages ago and may be out of date');
+        expect(prompts[1].user).not.toContain('messages ago');
     });
 
     test('the model picks by meaning and can leave out a keyword match', async ({ page }) => {

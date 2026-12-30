@@ -57,6 +57,7 @@ const defaultSettings = {
     summarizeEvery: 4,
     summaryTokens: 1024,
     summaryProfile: '', // connection profile id; '' = use main generation API
+    summaryReasoning: '', // 'off', 'low', 'medium' or 'high'; '' = as the profile's preset says
     // Long-term memory tier (durable key moments).
     longTermMemory: true,
     maxLongTerm: 10,
@@ -450,6 +451,10 @@ async function addSettingsPanel() {
     renderProfileOptions(s.summaryProfile);
     $('#npcmem_summary_profile').on('change', function () {
         s.summaryProfile = String($(this).val() || '');
+        saveSettingsDebounced();
+    });
+    $('#npcmem_summary_reasoning').val(s.summaryReasoning).on('change', function () {
+        s.summaryReasoning = String($(this).val() || '');
         saveSettingsDebounced();
     });
     $('#npcmem_rescan_n').val(s.rescanCount).on('input', function () {

@@ -122,8 +122,8 @@ function countConcepts(keys) {
 
 /**
  * Cut the candidates down to `cap`, keeping the ones most likely to be relevant. Entries with a
- * primary key in the text always outrank those with only secondary keys there, and a whole-word
- * match outranks one inside a longer word. Secondary keys that must be absent count for nothing.
+ * primary key in the text always outrank those with only secondary keys there, a whole-word match
+ * outranks one inside a longer word, and both outrank an entry whose required secondary keys are missing. Secondary keys that must be absent count for nothing.
  * World Info order breaks ties.
  * @param {object[]} candidates Entries in World Info order
  * @param {(entry: object) => string} getText Text to look for an entry's keys in
@@ -152,13 +152,16 @@ export function shortlistCandidates(candidates, getText, cap, { expand = String,
                 if (strength) found.push(normalizeText(key));
                 if (strength === 2) whole = true;
             }
-            return { count: countConcepts(found), whole };
+            return { count: countConcepts(found), whole, found: found.length };
         };
 
         const primary = hits(entry.key);
         const mustBeAbsent = [world_info_logic.NOT_ANY, world_info_logic.NOT_ALL].includes(entry.selectiveLogic);
-        const secondary = hits(hasSecondaryKeys(entry) && !mustBeAbsent ? entry.keysecondary : []);
-        const tier = primary.count ? (primary.whole ? 3 : 2) : (secondary.count ? 1 : 0);
+        const required = hasSecondaryKeys(entry) && !mustBeAbsent ? expandKeys(entry.keysecondary, expand) : [];
+        const secondary = hits(required);
+        const needed = entry.selectiveLogic === world_info_logic.AND_ALL ? required.length : Math.min(required.length, 1);
+        const matched = secondary.found >= needed ? (primary.whole ? 4 : 3) : 2;
+        const tier = primary.count ? matched : (secondary.count ? 1 : 0);
         return { entry, index, tier, primary: primary.count, secondary: secondary.count };
     });
 

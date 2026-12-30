@@ -76,6 +76,16 @@
             </select>
             <small class="opacity50p">Uses the profile's own preset (temperature etc.). Leave on default to use the main API.</small>
 
+            <label for="npcmem_summary_reasoning">Summarization reasoning effort</label>
+            <select id="npcmem_summary_reasoning" class="text_pole">
+                <option value="">Use the preset's (default)</option>
+                <option value="off">Off</option>
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+            </select>
+            <small class="opacity50p">How much the profile's model thinks before it writes. Off or Low is faster, but may miss subtle moments. Needs a connection profile above, and has no effect on providers or models without this control.</small>
+
             <label for="npcmem_rescan_n">Rescan window (last N messages)</label>
             <input id="npcmem_rescan_n" type="number" class="text_pole widthUnset" min="1" max="1000" step="1">
 

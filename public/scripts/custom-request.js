@@ -3,7 +3,7 @@ import { extractJsonFromData, extractMessageFromData, getGenerateUrl, getRequest
 import { getTextGenServer, createTextGenGenerationData, setting_names, textgenerationwebui_settings } from './textgen-settings.js';
 import { extractReasoningFromData } from './reasoning.js';
 import { formatInstructModeChat, formatInstructModePrompt, getInstructStoppingSequences } from './instruct-mode.js';
-import { getStreamingReply, tryParseStreamingError, createGenerationParameters, settingsToUpdate, oai_settings, applyOpenAITokenLimit } from './openai.js';
+import { getStreamingReply, tryParseStreamingError, createGenerationParameters, settingsToUpdate, oai_settings, applyOpenAITokenLimit, getReasoningEffort } from './openai.js';
 import EventSourceStream from './sse-stream.js';
 import { settingsForCustomRequest } from './custom-providers.js';
 import { CHAT_COMPLETION_SAMPLERS, TEXT_COMPLETION_SAMPLERS, getPresetDisabledSamplers } from './sampler-toggles.js';
@@ -540,14 +540,19 @@ export class ChatCompletionService {
      * @param {Object} options - Configuration options
      * @param {string?} [options.presetName] - Name of the preset to use for generation settings
      * @param {import('./custom-providers.js').CustomConnectionSnapshot} [options.customConnection] - Complete isolated Custom tuple
+     * @param {''|'off'|'low'|'medium'|'high'} [options.reasoningEffort] - Reasoning effort instead of the preset's
      * @param {boolean} [extractData=true] - Whether to extract structured data from response
      * @param {AbortSignal?} [signal] - Abort signal
      * @returns {Promise<ExtractedData | (() => AsyncGenerator<StreamResponse>)>} If not streaming, returns extracted data; if streaming, returns a function that creates an AsyncGenerator
      * @throws {Error}
      */
     static async processRequest(requestData, options, extractData = true, signal = null) {
-        const { presetName, customConnection } = options;
+        const { presetName, customConnection, reasoningEffort } = options;
         requestData = this.createRequestData(requestData);
+        // Providers turn thinking off by either of the two, so "off" sets both.
+        const reasoning = reasoningEffort
+            ? { show_thoughts: reasoningEffort !== 'off', reasoning_effort: reasoningEffort === 'off' ? 'min' : reasoningEffort }
+            : {};
         let hasSettings = false;
 
         // Apply generation preset if specified
@@ -557,20 +562,30 @@ export class ChatCompletionService {
                 const preset = (presetName ? presetManager.getCompletionPresetByName(presetName) : {}) ?? (customConnection ? {} : undefined);
                 if (preset) {
                     // Convert preset to payload and merge with custom parameters
-                    requestData = await this.presetToGeneratePayload(preset, {}, requestData, customConnection);
+                    requestData = await this.presetToGeneratePayload(preset, reasoning, requestData, customConnection);
                     hasSettings = true;
                 } else {
                     console.warn(`Preset "${presetName}" not found, continuing with default settings`);
                 }
             } else {
-                if (customConnection) requestData = await this.presetToGeneratePayload({}, {}, requestData, customConnection);
+                if (customConnection) requestData = await this.presetToGeneratePayload({}, reasoning, requestData, customConnection);
                 console.warn('Preset manager not found, continuing with default settings');
             }
         }
 
         // Newer OpenAI models reject max_tokens. With a preset, this is already done.
         if (!hasSettings) {
+            if (reasoningEffort) {
+                const settings = { ...oai_settings, ...reasoning, chat_completion_source: requestData.chat_completion_source ?? oai_settings.chat_completion_source };
+                requestData.include_reasoning ??= reasoning.show_thoughts;
+                requestData.reasoning_effort ??= getReasoningEffort(settings, requestData.model);
+            }
             applyOpenAITokenLimit(requestData, oai_settings, requestData.max_completion_tokens ?? requestData.max_tokens);
+        }
+
+        // NanoGPT's lowest level still thinks. Models that always do reject "none", so only an explicit "off" sends it.
+        if (reasoningEffort === 'off' && requestData.chat_completion_source === 'nanogpt') {
+            requestData.reasoning_effort = 'none';
         }
 
         return await this.sendRequest(requestData, extractData, signal);

@@ -2576,7 +2576,7 @@ function groupModelsByVendor(array, source) {
  * @param {string} model Model name (optional, used for ElectronHub)
  * @returns {string} Reasoning effort, if present
  */
-function getReasoningEffort(settings = null, model = null) {
+export function getReasoningEffort(settings = null, model = null) {
     settings = settings ?? oai_settings;
     model = model ?? getChatCompletionModel(settings);
 

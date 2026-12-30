@@ -83,6 +83,16 @@ describe('shortlistCandidates', () => {
         expect(pick(entries, 'Anna: kiss, moan, touch, skin', 2)).toEqual(['A', 'Anna']);
     });
 
+    test('an entry whose required secondary keys are missing comes after full matches', () => {
+        const entries = [
+            { comment: 'Any', key: ['anna'], keysecondary: ['gym'] }, { comment: 'All', key: ['anna'], keysecondary: ['diner', 'gym'], selectiveLogic: AND_ALL },
+            { comment: 'Rent', key: ['rent'] }, { comment: 'Met', key: ['anna'], keysecondary: ['diner'] }, { comment: 'Only', key: ['zzz'], keysecondary: ['diner'] },
+        ];
+        expect(pick(entries, 'Anna is at the diner', 1)).toEqual(['Met']);
+        expect(pick(entries, 'Anna is at the diner; parental advice', 2)).toEqual(['Rent', 'Met']);
+        expect(pick(entries, 'Anna is at the diner', 3)).toEqual(['Any', 'All', 'Met']);
+    });
+
     test('a whole word outranks a match inside a longer word', () => {
         const entries = [{ comment: 'Mom', key: ['mom'] }, { comment: 'Rent', key: ['rent'] }];
         expect(pick(entries, 'Wait a moment, the rent is due', 1)).toEqual(['Rent']);

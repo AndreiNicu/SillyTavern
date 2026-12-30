@@ -35,6 +35,9 @@ const STAT_FIELDS = ['health', 'condition', 'clothing', 'mood', 'lastLocation'];
 /** Words that say nothing about which place a location text means. */
 const LOCATION_FILLER = new Set(['the', 'a', 'an', 'at', 'in', 'on', 'of', 'and', 'by', 'near', 'to', 'from', 'inside', 'outside', 's']);
 
+/** Rooms and buildings that every household has: "kitchen" alone does not say whose. */
+const COMMON_PLACES = new Set(['house', 'home', 'apartment', 'flat', 'residence', 'place', 'room', 'kitchen', 'bedroom', 'bathroom', 'living', 'dining', 'hallway', 'hall', 'porch', 'garage', 'garden', 'yard', 'backyard', 'driveway', 'basement', 'attic', 'office', 'car', 'upstairs', 'downstairs', 'front', 'back', 'door', 'doorway', 'table']);
+
 /** @typedef {{id: string, displayName: string, aliases: string[]}} CastRecord */
 /**
  * @typedef {object} RosterContext
@@ -177,16 +180,66 @@ function roleFor(name, guess, ctx) {
 /**
  * Whether the scene moved somewhere else. Locations are free text the side LLM
  * rewords from scan to scan, so any shared significant word means the same place.
+ * Only a room like "kitchen" in common is not enough when the two belong to
+ * different people of the cast: "Wilson kitchen", "Johnson kitchen".
  * @param {string} before
  * @param {string} after
+ * @param {RosterContext} [ctx]
  * @returns {boolean}
  */
-export function locationChanged(before, after) {
+export function locationChanged(before, after, ctx) {
     const significant = text => (String(text ?? '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
         .filter(w => !LOCATION_FILLER.has(w));
     const old = new Set(significant(before));
     const now = significant(after);
-    return old.size > 0 && now.length > 0 && !now.some(w => old.has(w));
+    if (!old.size || !now.length) return false;
+    const shared = now.filter(w => old.has(w));
+    if (!shared.length) return true;
+    if (!ctx || shared.some(w => !COMMON_PLACES.has(w))) return false;
+    const owners = place => ctx.npcs.filter(r => words(r.displayName).some(n => place.includes(n) || place.includes(`${n}s`)));
+    const [oldOwners, newOwners] = [owners([...old]), owners(now)];
+    return oldOwners.length > 0 && newOwners.length > 0 && !newOwners.some(r => oldOwners.includes(r));
+}
+
+/** The text's words in their own case ("Rose" is a person, "rose" is not), for finding whole names. */
+const phrase = text => ` ${(String(text ?? '').match(/[\p{L}\p{N}]+/gu) ?? []).join(' ')} `;
+
+/**
+ * Whether the narration no scan has read names a known person who is not in the
+ * scene, and whom the messages before it did not name.
+ */
+function namesNewcomer(present, newText, readText, ctx) {
+    const [fresh, read] = [newText, readText].map(text => phrase(String(text ?? '').replace(SPEECH, ' ')));
+    const people = [
+        ...ctx.npcs.map(r => [r.displayName, [r.displayName, ...r.aliases].filter(n => ctx.ids.get(nameKey(n)) === r.id)]),
+        ...(ctx.temps ?? []).map(t => [t.name, [t.name, ...(t.aliases ?? [])].filter(n => !ctx.ids.has(nameKey(n)))]),
+    ];
+    return people.some(([known, names]) => {
+        const spoken = names.filter(n => looksLikeName(n) && !isUserName(n, ctx)).map(phrase).filter(n => n.trim());
+        return spoken.some(n => fresh.includes(n)) && !spoken.some(n => read.includes(n))
+            && !present.some(p => samePerson(p?.name, known, ctx));
+    });
+}
+
+/**
+ * Whether the automatic scan should run now. Every `interval` replies, but right
+ * after the next reply when the list is probably out of date: somebody is one
+ * scan away from being dropped (as after a move), or the story names a known
+ * person who is not on it.
+ * @param {object} state
+ * @param {number} state.replies  Replies since the last scan.
+ * @param {number} state.interval  The user's setting; 0 = off.
+ * @param {object[]} state.present
+ * @param {string} state.newText  The messages no scan has read.
+ * @param {string} state.readText  The ones before them.
+ * @param {RosterContext} ctx
+ * @returns {boolean}
+ */
+export function scanDue({ replies, interval, present, newText, readText }, ctx) {
+    if (!(interval > 0) || replies < 1) return false;
+    if (replies >= interval) return true;
+    return present.some(p => p?.role === 'npc' && (p.missesScans || 0) >= SCENE_ABSENCE_GRACE - 1)
+        || namesNewcomer(present, newText, readText, ctx);
 }
 
 const NUMBER_WORDS = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, couple: 2, few: 5, several: 7 };

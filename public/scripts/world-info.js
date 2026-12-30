@@ -114,6 +114,9 @@ export let world_info_llm_filter_shortlist_enabled = true;
 // it's shortlisted by a cheap lexical pass first so the prompt stays bounded on big
 // worlds. 0 = no cap (send everything).
 export let world_info_llm_filter_max_candidates = 200;
+// How much the filter's model thinks: '' keeps the profile's preset, or 'off', 'low', 'medium', 'high'.
+// The Scene Tracker's scans run on the same profile and use it too.
+export let world_info_llm_filter_reasoning = '';
 
 const DEFAULT_LLM_FILTER_PROMPT = `You are a relevance filter for roleplay world info entries. You will see (optionally) scene context (who is present, where, the active character(s) and the user persona), an author's note describing the current story beat, recent chat messages, and a numbered list of candidate entries — each shows the entry title, primary keys, secondary keys with their condition, and optionally a short content snippet. A key written as /pattern/ is a regular expression.
 
@@ -918,6 +921,7 @@ export function getWorldInfoSettings() {
         world_info_llm_filter_content_snippet_max,
         world_info_llm_filter_shortlist_enabled,
         world_info_llm_filter_max_candidates,
+        world_info_llm_filter_reasoning,
     };
 }
 
@@ -933,6 +937,7 @@ const llmFilterSettings = {
     world_info_llm_filter_content_snippet_max: (value) => world_info_llm_filter_content_snippet_max = Math.max(20, Math.min(1000, Number(value) || 160)),
     world_info_llm_filter_shortlist_enabled: (value) => world_info_llm_filter_shortlist_enabled = value === undefined ? true : Boolean(value),
     world_info_llm_filter_max_candidates: (value) => world_info_llm_filter_max_candidates = Math.max(0, Math.min(2000, Math.floor(Number(value)) || 0)),
+    world_info_llm_filter_reasoning: (value) => world_info_llm_filter_reasoning = ['off', 'low', 'medium', 'high'].includes(value) ? value : '',
 };
 
 /**
@@ -1160,6 +1165,7 @@ export function setWorldInfoSettings(settings, data) {
     $('#world_info_llm_filter_content_snippet_max').val(world_info_llm_filter_content_snippet_max);
     $('#world_info_llm_filter_shortlist_enabled').prop('checked', world_info_llm_filter_shortlist_enabled);
     $('#world_info_llm_filter_max_candidates').val(world_info_llm_filter_max_candidates);
+    $('#world_info_llm_filter_reasoning').val(world_info_llm_filter_reasoning);
     $('#world_info_llm_filter_system_prompt').val(world_info_llm_filter_system_prompt);
     renderLlmFilterProfileOptions(world_info_llm_filter_profile);
     toggleLlmFilterControls();
@@ -5302,6 +5308,9 @@ function buildLlmFilterSceneContext(candidates, globalScanData, injected) {
     // Scene Tracker (world-forge), if present in chat metadata.
     const scene = chat_metadata?.world_forge_scene;
     if (scene && typeof scene === 'object') {
+        const unread = scene.scannedTo > 0 ? getContext().chat.slice(scene.scannedTo).filter(m => !m.is_system).length : 0;
+        // One is normal: the message being answered.
+        if (unread > 1) lines.push(`The scene details below were read ${unread} messages ago and may be out of date.`);
         const location = String(scene.location || '').trim();
         if (location) lines.push(`Current location: ${location}.`);
         const time = String(scene.time || '').trim();
@@ -5419,7 +5428,7 @@ async function applyLlmKeyFilter(sortedEntries, chat, { buffer, timedEffects, gl
     let content = '';
     let reasoning = '';
     try {
-        const result = await ConnectionManagerRequestService.sendRequest(world_info_llm_filter_profile, messages, LLM_FILTER_MAX_TOKENS, { deterministic: true });
+        const result = await ConnectionManagerRequestService.sendRequest(world_info_llm_filter_profile, messages, LLM_FILTER_MAX_TOKENS, { deterministic: true, reasoningEffort: world_info_llm_filter_reasoning });
         content = (result && typeof result === 'object' && 'content' in result) ? String(result.content ?? '') : '';
         reasoning = (result && typeof result === 'object' && 'reasoning' in result) ? String(result.reasoning ?? '') : '';
     } catch (error) {
@@ -7212,6 +7221,11 @@ export function initWorldInfo() {
         world_info_llm_filter_max_candidates = Number.isFinite(value) && value > 0
             ? Math.min(2000, Math.floor(value))
             : 0;
+        saveSettingsDebounced();
+    });
+
+    $('#world_info_llm_filter_reasoning').on('input', function () {
+        llmFilterSettings.world_info_llm_filter_reasoning($(this).val());
         saveSettingsDebounced();
     });
 

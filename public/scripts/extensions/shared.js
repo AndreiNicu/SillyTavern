@@ -478,11 +478,12 @@ export class ConnectionManagerRequestService {
      * @param {boolean?} [custom.includeInstruct=true]
      * @param {Partial<InstructSettings>?} [custom.instructSettings] Override instruct settings
      * @param {boolean?} [custom.deterministic=false] Use reproducible "logic" sampling (greedy, no penalties) instead of the profile's creative samplers
+     * @param {''|'off'|'low'|'medium'|'high'} [custom.reasoningEffort=''] Reasoning effort instead of the preset's, for Chat Completion profiles
      * @param {Record<string, any>} [overridePayload] - Override payload for the request
      * @returns {Promise<import('../custom-request.js').ExtractedData | (() => AsyncGenerator<import('../custom-request.js').StreamResponse>)>} If not streaming, returns extracted data; if streaming, returns a function that creates an AsyncGenerator
      */
     static async sendRequest(profileId, prompt, maxTokens, custom = this.defaultSendRequestParams, overridePayload = {}) {
-        const { stream, signal, extractData, includePreset, includeInstruct, instructSettings, deterministic } = { ...this.defaultSendRequestParams, ...custom };
+        const { stream, signal, extractData, includePreset, includeInstruct, instructSettings, deterministic, reasoningEffort } = { ...this.defaultSendRequestParams, ...custom };
 
         const context = SillyTavern.getContext();
         if (context.extensionSettings.disabledExtensions.includes('connection-manager')) {
@@ -525,6 +526,7 @@ export class ConnectionManagerRequestService {
                         return await context.ChatCompletionService.processRequest({ stream, messages, max_tokens: maxTokens, ...overrides }, {
                             presetName: includePreset ? profile.preset : undefined,
                             customConnection,
+                            reasoningEffort,
                         }, extractData, signal);
                     }
                     return await context.ChatCompletionService.processRequest({
@@ -549,6 +551,7 @@ export class ConnectionManagerRequestService {
                         ...overridePayload,
                     }, {
                         presetName: includePreset ? profile.preset : undefined,
+                        reasoningEffort,
                     }, extractData, signal);
                 }
                 case 'textgenerationwebui': {

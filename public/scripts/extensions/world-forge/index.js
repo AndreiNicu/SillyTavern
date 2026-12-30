@@ -7,7 +7,7 @@ import { enableTouchDrag } from '../../RossAscends-mods.js';
 import { isLeakedReply } from '../npc-memory/reasoning.js';
 import { mentionText } from '../npc-memory/temp-npcs.js';
 import { parseLlmJson, describeUnreadableReply } from '../../llm-json.js';
-import { applyScanToRoster, buildCastIds, castPromptLines, forgetScanned, isReply, locationChanged, plausibleDayAdvance } from './scene-roster.js';
+import { applyScanToRoster, buildCastIds, castPromptLines, forgetScanned, isReply, locationChanged, plausibleDayAdvance, scanDue } from './scene-roster.js';
 import { MAX_TEMP_NPCS, TEMP_NPC_LIMITS, findTempNpc, hasFieldsToSuggest, mentionedTempNpcBlock, normalizeTempNpcs, parseTempNpcImport, saveTempNpc, savedTempNpc, suggestedFields, tempNpcLines, tempNpcSuggestPrompt } from './temp-npcs.js';
 import {
     loadWorldInfo,
@@ -20,6 +20,7 @@ import {
     world_names,
     world_info_depth,
     world_info_llm_filter_profile,
+    world_info_llm_filter_reasoning,
     getSortedEntries,
     METADATA_KEY,
 } from '../../world-info.js';
@@ -391,7 +392,11 @@ async function callSmallLlm(prompt, maxTokens, { deterministic = true } = {}) {
     if (!profileId) {
         throw new Error('No Connection Profile set. Configure it under World Info → "LLM Filter".');
     }
-    const result = await ConnectionManagerRequestService.sendRequest(profileId, prompt, maxTokens, { deterministic });
+    const result = await ConnectionManagerRequestService.sendRequest(profileId, prompt, maxTokens, {
+        deterministic,
+        // A creative answer keeps the profile's own settings.
+        reasoningEffort: deterministic ? world_info_llm_filter_reasoning : '',
+    });
     const field = key => ((result && typeof result === 'object' && key in result) ? String(result[key] ?? '') : '');
     return { profileId, prompt, content: field('content'), reasoning: field('reasoning') };
 }
@@ -2561,7 +2566,7 @@ async function refreshSceneFromChat() {
     }
     const parsed = read.value;
     const scene = getSceneData();
-    const moved = locationChanged(scene.location, parsed.location);
+    const moved = locationChanged(scene.location, parsed.location, roster);
     if (typeof parsed.location === 'string' && parsed.location.trim()) {
         scene.location = parsed.location.trim();
     }
@@ -2607,7 +2612,7 @@ async function refreshSceneFromChat() {
 // --------------------------- auto-scan (presence) --------------------------
 // Event-driven, not a wall-clock timer: a re-scan is considered after each AI
 // reply and only fires once the configured number of AI messages have arrived
-// since the last scan. This never burns secondary-LLM calls while the chat is
+// since the last scan, or sooner when the scene looks out of date (`scanDue`). This never burns secondary-LLM calls while the chat is
 // idle, and the scan runs on the separate WI-filter connection so it doesn't
 // touch the main chat context — only its resulting <scene_state> block does.
 
@@ -2669,7 +2674,7 @@ function aiMessageCount(end = undefined) {
 /**
  * Consider an automatic presence re-scan. No-ops unless auto-scan is enabled,
  * a connection profile is configured, the scene state is actually being used
- * (injected or the panel is open), and enough new AI messages have arrived.
+ * (injected or the panel is open), and `scanDue` says it is time.
  */
 async function maybeAutoScan() {
     const interval = getSettings().autoScanInterval;
@@ -2682,13 +2687,24 @@ async function maybeAutoScan() {
     const scene = getSceneData();
     if (!scene.inject && !sceneOpen) return;
 
-    const aiCount = aiMessageCount();
-    if (aiCount - lastAutoScanMsgCount < interval) return;
+    const transcript = buildRecentTranscript();
+    const newText = buildRecentTranscript(Math.min(scene.scannedTo, chat.length));
+    const due = scanDue({
+        replies: aiMessageCount() - lastAutoScanMsgCount,
+        interval,
+        present: scene.present,
+        newText,
+        readText: transcript.slice(0, transcript.length - newText.length),
+    }, getRosterContext());
+    if (!due) return;
 
     autoScanInFlight = true;
+    let scanned = false;
     try {
         const { removed } = await refreshSceneFromChat();
-        lastAutoScanMsgCount = aiMessageCount();
+        scanned = true;
+        // Replies that came in during the scan have not been read.
+        lastAutoScanMsgCount = aiMessageCount(getSceneData().scannedTo);
         updateSceneExtensionPrompt();
         if (sceneOpen) renderScene();
         if (scanErrorShown) setSceneStatus('');
@@ -2699,6 +2715,7 @@ async function maybeAutoScan() {
     } finally {
         autoScanInFlight = false;
     }
+    if (scanned) await maybeAutoScan();
 }
 
 // --------------------------------- UI --------------------------------------
@@ -2766,7 +2783,7 @@ const SETTINGS_HTML = `
                 <input id="wf_scene_autoscan_counter" class="neo-range-input" type="number" min="0" max="50" step="1" />
             </div>
             <small class="notes">
-                Uses the same Connection Profile as World Info → LLM Filter. Recorded moments are saved as always-on (Constant) entries in the chat-bound lorebook, so they're injected directly and are not picked over by the LLM filter. Auto-scan re-reads recent messages to keep the Scene Tracker's "who's present" list current, dropping characters who visibly left; it only runs while the scene is being injected or its panel is open, and stays off if no Connection Profile is set.
+                Uses the same Connection Profile as World Info → LLM Filter. Recorded moments are saved as always-on (Constant) entries in the chat-bound lorebook, so they're injected directly and are not picked over by the LLM filter. Auto-scan re-reads recent messages to keep the Scene Tracker's "who's present" list current, dropping characters who visibly left. It runs early, after the next reply, when the scene has just moved or the story names a known character who isn't listed. It only runs while the scene is being injected or its panel is open, and stays off if no Connection Profile is set.
             </small>
         </div>
     </div>
@@ -4483,7 +4500,7 @@ async function onSceneRefresh() {
     try {
         const { present, removed } = await refreshSceneFromChat();
         // Keep the auto-scan cadence in step so it doesn't immediately re-fire.
-        lastAutoScanMsgCount = aiMessageCount();
+        lastAutoScanMsgCount = aiMessageCount(getSceneData().scannedTo);
         renderScene();
         updateSceneExtensionPrompt();
         setSceneStatus(`Updated from chat — ${present} in scene${removed ? `, ${removed} left` : ''}.`);

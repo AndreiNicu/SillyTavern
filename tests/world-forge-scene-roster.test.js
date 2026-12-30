@@ -1,5 +1,5 @@
 import { describe, test, expect } from '@jest/globals';
-import { SCENE_ABSENCE_GRACE, applyScanToRoster, buildCastIds, castPromptLines, forgetScanned, isReply, locationChanged, plausibleDayAdvance } from '../public/scripts/extensions/world-forge/scene-roster.js';
+import { SCENE_ABSENCE_GRACE, applyScanToRoster, buildCastIds, castPromptLines, forgetScanned, isReply, locationChanged, plausibleDayAdvance, scanDue } from '../public/scripts/extensions/world-forge/scene-roster.js';
 
 const npcs = [
     ['anna_johansson', 'Anna Johansson', 'Anna', 'mom', 'Johansson'],
@@ -183,6 +183,48 @@ test('locationChanged ignores rewording', () => {
     expect(locationChanged('Anna\'s kitchen', 'Kitchen, Johansson house')).toBe(false);
     expect(locationChanged('', 'Anna\'s kitchen')).toBe(false);
     expect(locationChanged('Anna\'s kitchen', undefined)).toBe(false);
+});
+
+test('locationChanged tells the same room in two households apart', () => {
+    const ctx = context();
+    expect(locationChanged('Quinn kitchen', 'The Johnson kitchen', ctx)).toBe(true);
+    expect(locationChanged('The Johnsons\' house', 'Judy\'s house', ctx)).toBe(true);
+    for (const [before, after] of [
+        ['Anna\'s kitchen', 'Kitchen, Johansson house'], ['Kitchen', 'Johnson kitchen'], ['Andrei\'s room', 'Anna\'s room'],
+        ['Christine\'s kitchen', 'Johnson kitchen'], ['The Rusty Nail bar, with Zoe', 'The Rusty Nail bar, with Judy'],
+    ]) expect([before, after, locationChanged(before, after, ctx)]).toEqual([before, after, false]);
+});
+
+describe('scanDue', () => {
+    const temps = [{ id: 'marta', name: 'Marta Kowalski', aliases: ['Inspector'] }];
+    const due = (newText, overrides = {}, ctx = context({ temps })) => scanDue({
+        replies: 1, interval: 3, present: [{ name: 'Andrei', role: 'user' }, { name: 'Anna Johansson', role: 'npc' }], newText, readText: '', ...overrides,
+    }, ctx);
+
+    test('waits for the interval, and never runs when off or without a new reply', () => {
+        expect(due('They eat.')).toBe(false);
+        expect(due('They eat.', { replies: 3 })).toBe(true);
+        expect(due('Zoe walks in.', { interval: 0, replies: 9 })).toBe(false);
+        expect(due('Zoe walks in.', { replies: 0 })).toBe(false);
+    });
+
+    test('runs early when the story names a known person who is not listed', () => {
+        for (const text of ['Zoe walks in.', 'Mrs. Johnson waves.', '“Hi!” Judy says.', 'The Inspector nods.']) expect([text, due(text)]).toEqual([text, true]);
+        for (const text of ['Anna walks in.', 'Andrei waits.', 'The waitress nods.', 'She calls mom.', 'Anna says "Zoe called."']) expect([text, due(text)]).toEqual([text, false]);
+    });
+
+    test('a name the last scan has read already does not count again', () => {
+        expect(due('Zoe is still away.', { readText: 'They talk about Zoe.' })).toBe(false);
+        expect(due('Zoe is here.', { readText: 'Anna says "Zoe called."' })).toBe(true);
+    });
+
+    test('runs early to settle who stayed behind after a move', () => {
+        const scene = { present: [{ name: 'Anna Johansson', role: 'npc' }] };
+        applyScanToRoster(scene, { present: [] }, context(), { moved: true });
+        expect(due('They eat.', { present: scene.present })).toBe(true);
+        applyScanToRoster(scene, { present: [{ name: 'Anna' }] }, context());
+        expect(due('They eat.', { present: scene.present })).toBe(false);
+    });
 });
 
 test('castPromptLines names the player and the cast, or nothing', () => {

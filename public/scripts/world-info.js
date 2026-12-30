@@ -132,7 +132,7 @@ Apply these rules in priority order (rule 1 is the highest priority and override
 
 2. NAMED SUBJECT IN PLAY. Include an entry when its named subject (character, place, item, faction, concept) is in play, including via a clear synonym (for example "stallion" activates a "horse" entry).
 
-3. AUTHOR'S NOTE & SCENE CONTEXT. If an author's note or scene context is provided, weigh it heavily — it names the current location, active characters, user persona, and present cast that are in play. An entry whose named subject is listed as present in the scene should be included even if it is not mentioned in the recent messages.
+3. AUTHOR'S NOTE & SCENE CONTEXT. If an author's note or scene context is provided, weigh it heavily — it names the current location, active characters, user persona, and present cast that are in play. An entry whose named subject is listed as present in the scene should be included even if it is not mentioned in the recent messages. The scene's location and present cast can lag a few messages behind the story: when the recent messages show the characters somewhere else or with other people, the recent messages win. Never leave out a person or place that the recent messages show in play because the scene context does not list it, and do not include one only because an outdated scene context does.
 
 4. GENERIC-WORD GUARD. Do NOT include an entry only because one of its keys is a common word used generically. For example an entry "Excalibur" whose key is "sword" must NOT fire on "I drew my sword" — that is a generic sword, not the named one. A proper name or specific relational descriptor is never a generic word, so this guard can never override rule 1.
 
@@ -5381,7 +5381,7 @@ async function applyLlmKeyFilter(sortedEntries, chat, { buffer, timedEffects, gl
     const promptParts = [];
     if (sceneContext) {
         promptParts.push(
-            'SCENE CONTEXT (who and where — use to resolve pronouns and off-screen but in-play entities):',
+            'SCENE CONTEXT (who and where — use to resolve pronouns and off-screen but in-play entities; location and cast may be out of date, the recent messages win):',
             sceneContext,
             '',
         );
@@ -5550,9 +5550,10 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
 
     // LLM key filter: if enabled, a small model takes over the first pass for the entries it is
     // shown. The ones it picks are activated like external activations. The ones it leaves out
-    // can't activate by keywords in that pass, and if they would have, they stay out for the whole
-    // scan. Min activations can't bring them back for messages the model read either. The rest of the scan (constants, timed effects, groups, recursion, min activations)
-    // works as usual.
+    // can't activate by keywords in that pass or by recursion: the text of a kept entry says nothing
+    // about the chat that the model didn't know. Min activations can only bring them back for older
+    // messages the model didn't read. The rest of the scan (constants, timed effects, groups,
+    // recursion for entries the model didn't judge) works as usual.
     // Skip the LLM filter for "quiet" generations (summarization, vector embeddings,
     // expression classifier, and other background tasks that don't produce visible
     // chat replies). Their prompts typically don't include WI anyway, so running the
@@ -5728,12 +5729,13 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
                 continue;
             }
 
-            /** Activates the entry for its keywords, unless the LLM filter already judged them. */
+            /** Activates the entry for its keywords, unless the LLM filter left it out. */
             function activateByKeywords() {
-                const judged = scanState === scan_state.INITIAL ? llmRejected : scanState === scan_state.MIN_ACTIVATIONS ? llmRejectedSeen : null;
-                if (judged?.has(entryKey)) {
+                const judged = scanState === scan_state.MIN_ACTIVATIONS ? llmRejectedSeen : llmRejected;
+                if (judged.has(entryKey)) {
                     log('keywords matched, but left out by LLM filter');
-                    llmVetoed.add(entryKey);
+                    // A match in recursed text is no verdict on older messages, which min activations may still scan.
+                    if (scanState !== scan_state.RECURSION) llmVetoed.add(entryKey);
                     return;
                 }
                 activatedNow.add(entry);

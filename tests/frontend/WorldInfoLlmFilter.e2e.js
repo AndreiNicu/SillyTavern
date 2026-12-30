@@ -104,7 +104,7 @@ test.describe('World Info LLM Key Filter', () => {
         }
     });
 
-    test('recursion adds newly mentioned entries but not the ones the model left out', async ({ page }) => {
+    test('recursion does not bring back what the model left out', async ({ page }) => {
         const entries = [
             { comment: 'Tavern', key: ['tavern'], content: 'A secret_word is carved here, next to a sword.' },
             { comment: 'Secret', key: ['secret_word'] },
@@ -114,11 +114,57 @@ test.describe('World Info LLM Key Filter', () => {
         ];
         const options = { entries, chat: ['I drew my sword in the tavern.'], pick: ['Tavern'] };
         const result = await scan(page, { ...options, settings: { world_info_recursive: true } });
-        expect(result.active).toEqual(['Delayed', 'Secret', 'Tavern']);
+        expect(result.active).toEqual(['Delayed', 'Tavern']);
         expect(result.user).not.toContain('Delayed');
 
         const depthZero = await scan(page, { ...options, chat: ['The tavern.'], settings: { world_info_recursive: true, world_info_depth: 0 } });
-        expect(depthZero.active).toEqual(['Delayed', 'Excalibur', 'Secret', 'Tavern']);
+        expect(depthZero.active).toEqual(['Delayed', 'Tavern']);
+
+        // The secondary key is only in the kept entry's text.
+        const secondary = await scan(page, {
+            entries: [
+                { comment: 'Kitchen', key: ['kitchen'], content: 'Anna seeks validation.' },
+                { comment: 'Profile', key: ['Anna'], keysecondary: ['validation'], selective: true },
+            ],
+            chat: ['I ask Anna in the kitchen.'], pick: ['Kitchen'], settings: { world_info_recursive: true },
+        });
+        expect(secondary.active).toEqual(['Kitchen']);
+
+        // Without a usable verdict, recursion works as it does without the filter.
+        const fallback = await scan(page, { ...options, pick: 'unreadable', settings: { world_info_recursive: true } });
+        expect(fallback.active).toEqual(['Delayed', 'Excalibur', 'Secret', 'Tavern']);
+    });
+
+    test('recursion still adds entries the model did not judge', async ({ page }) => {
+        const result = await scan(page, {
+            entries: [{ comment: 'First', key: ['alpha'], content: 'beta' }, { comment: 'Cut', key: ['beta'] }],
+            chat: ['alpha'], pick: ['First'],
+            settings: { world_info_recursive: true, world_info_llm_filter_max_candidates: 1, world_info_llm_filter_shortlist_enabled: true },
+        });
+        expect(result.active).toEqual(['Cut', 'First']);
+        await scan(page, { entries: [], chat: ['x'], settings: { world_info_llm_filter_max_candidates: 200 } });
+    });
+
+    test('min activations still reach older messages after recursion was refused', async ({ page }) => {
+        const result = await scan(page, {
+            entries: [{ comment: 'Tavern', key: ['tavern'], content: 'By the lake.' }, { comment: 'Lake', key: ['lake'] }],
+            chat: ['The tavern.', 'Past the lake.'], pick: ['Tavern'],
+            settings: { world_info_recursive: true, world_info_depth: 1, world_info_min_activations: 2, world_info_llm_filter_context_messages: 1 },
+        });
+        expect(result.active).toEqual(['Lake', 'Tavern']);
+    });
+
+    test('the model is told that recent messages outrank the scene', async ({ page }) => {
+        await page.evaluate(async () => {
+            const { chat_metadata } = await import('./script.js');
+            chat_metadata.world_forge_scene = { location: 'The bar', present: [{ name: 'Zoe' }] };
+        });
+        const result = await scan(page, {
+            entries: [{ comment: 'Entry', key: ['zzz'] }], chat: ['Hi.'], settings: { world_info_llm_filter_scene_context: true },
+        });
+        expect(result.user).toContain('Current location: The bar.');
+        expect(result.user).toContain('the recent messages win');
+        expect(result.system).toContain('the recent messages win');
     });
 
     test('min activations and group scoring still see the chat', async ({ page }) => {

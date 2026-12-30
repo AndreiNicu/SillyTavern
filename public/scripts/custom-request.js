@@ -583,6 +583,11 @@ export class ChatCompletionService {
             applyOpenAITokenLimit(requestData, oai_settings, requestData.max_completion_tokens ?? requestData.max_tokens);
         }
 
+        // NanoGPT's lowest level still thinks. Models that always do reject "none", so only an explicit "off" sends it.
+        if (reasoningEffort === 'off' && requestData.chat_completion_source === 'nanogpt') {
+            requestData.reasoning_effort = 'none';
+        }
+
         return await this.sendRequest(requestData, extractData, signal);
     }
 

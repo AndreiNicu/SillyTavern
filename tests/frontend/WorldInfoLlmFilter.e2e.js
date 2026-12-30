@@ -103,7 +103,7 @@ test.describe('World Info LLM Key Filter', () => {
                 };
                 return {
                     openrouterOff: await ask('openrouter', 'off', presetName), openrouterLow: await ask('openrouter', 'low', presetName),
-                    zaiOff: await ask('zai', 'off', presetName), nanogptOff: await ask('nanogpt', 'off', presetName),
+                    zaiOff: await ask('zai', 'off', presetName), nanogptOff: await ask('nanogpt', 'off', presetName), nanogptLow: await ask('nanogpt', 'low', presetName),
                     bareOff: await ask('openrouter', 'off'), bareDefault: await ask('openrouter', ''),
                 };
             } finally {
@@ -111,7 +111,7 @@ test.describe('World Info LLM Key Filter', () => {
             }
         });
         expect(result).toEqual({
-            openrouterOff: [false, 'none'], openrouterLow: [true, 'low'], zaiOff: [false, 'min'], nanogptOff: [false, 'min'],
+            openrouterOff: [false, 'none'], openrouterLow: [true, 'low'], zaiOff: [false, 'min'], nanogptOff: [false, 'none'], nanogptLow: [true, 'low'],
             bareOff: [false, 'none'], bareDefault: [undefined, undefined],
         });
     });

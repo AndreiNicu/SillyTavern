@@ -1,4 +1,4 @@
-import { eventSource, event_types, this_chid, characters, substituteParams, chat, name1, getCurrentChatId, chat_metadata, saveMetadata, getRequestHeaders, animation_duration, extension_prompt_types, extension_prompt_roles } from '../../../script.js';
+import { eventSource, event_types, this_chid, characters, substituteParams, chat, name1, user_avatar, getCurrentChatId, chat_metadata, saveMetadata, getRequestHeaders, animation_duration, extension_prompt_types, extension_prompt_roles } from '../../../script.js';
 import { extension_settings, getContext } from '../../extensions.js';
 import { ConnectionManagerRequestService } from '../shared.js';
 import { getBase64Async, saveBase64AsFile, getFileExtension, isTrueBoolean } from '../../utils.js';
@@ -8,6 +8,7 @@ import { isLeakedReply } from '../npc-memory/reasoning.js';
 import { mentionText } from '../npc-memory/temp-npcs.js';
 import { parseLlmJson, describeUnreadableReply } from '../../llm-json.js';
 import { applyScanToRoster, buildCastIds, castPromptLines, forgetScanned, isReply, locationChanged, plausibleDayAdvance, scanDue } from './scene-roster.js';
+import { MAX_PHOTOS_PER_PERSON, REFERENCE_SCOPE } from '../stable-diffusion/references.js';
 import { MAX_TEMP_NPCS, TEMP_NPC_LIMITS, findTempNpc, hasFieldsToSuggest, mentionedTempNpcBlock, normalizeTempNpcs, parseTempNpcImport, saveTempNpc, savedTempNpc, suggestedFields, tempNpcLines, tempNpcSuggestPrompt } from './temp-npcs.js';
 import {
     loadWorldInfo,
@@ -88,7 +89,8 @@ function getSettings() {
     if (typeof s.debug !== 'boolean') s.debug = true;
     if (typeof s.keyMomentsEnabled !== 'boolean') s.keyMomentsEnabled = true;
     if (typeof s.sceneTrackerEnabled !== 'boolean') s.sceneTrackerEnabled = true;
-    // Global map of NPC name (normalised) → uploaded picture path. NPCs live in a
+    // Global map of NPC name (normalised) → uploaded picture path, or an array of
+    // paths (the main one first) when there are several. NPCs live in a
     // shared lorebook reused across chats, so their portraits persist app-wide.
     if (!s.npcPictures || typeof s.npcPictures !== 'object') s.npcPictures = {};
     if (typeof s.contextMessages !== 'number' || !Number.isFinite(s.contextMessages)) s.contextMessages = 10;
@@ -2601,8 +2603,7 @@ async function refreshSceneFromChat() {
     });
     // Portraits are stored by name, so one saved under the old name comes along.
     for (const [from, to] of renamed) {
-        const picture = getNpcPicture(from);
-        if (picture && !getNpcPicture(to)) setNpcPicture(to, picture);
+        copyNpcPictures(from, to);
     }
 
     saveSceneData();
@@ -3521,13 +3522,14 @@ const SCENE_CSS = `
 .wf_scene_npc_content { margin-top: 6px; font-size: 0.85em; opacity: 0.85; white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow-y: auto; }
 .wf_scene_npc_in { opacity: 0.45; }
 .wf_scene_empty { opacity: 0.55; font-style: italic; padding: 8px 2px; }
-.wf_npc_portrait_wrap { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.wf_npc_portrait_wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; flex: 0 0 auto; }
 .wf_npc_portrait {
     width: 34px; height: 34px; flex: 0 0 auto; border-radius: 50%;
     background-size: cover; background-position: center top; cursor: pointer;
     border: 1px solid var(--SmartThemeBorderColor, #555);
     display: flex; align-items: center; justify-content: center; opacity: 0.9;
 }
+.wf_npc_portrait_extra { width: 26px; height: 26px; }
 .wf_npc_portrait.no_pic { opacity: 0.45; font-size: 0.9em; }
 .wf_npc_portrait:hover { opacity: 1; border-color: var(--SmartThemeQuoteColor, #6bb1ff); }
 .wf_npc_pic_btn { cursor: pointer; opacity: 0.5; font-size: 0.82em; padding: 2px; }
@@ -3639,33 +3641,113 @@ function setSceneStatus(text, isError = false) {
 const ROLE_CYCLE = { npc: 'character', character: 'user', user: 'npc' };
 
 // ----------------------------- NPC pictures --------------------------------
-// Each NPC can have a portrait the user uploads. The mapping is keyed by the
-// NPC's (normalised) name and stored globally in extension settings, so the
-// same picture follows that NPC across every chat that uses its lorebook.
+// Each NPC can have a few photos the user uploads; the first is their portrait.
+// The mapping is keyed by the NPC's (normalised) name and stored globally in
+// extension settings, so the same photos follow that NPC across every chat that
+// uses its lorebook. The image extension sends them along as reference images.
 
 function npcKey(name) {
     return String(name || '').trim().toLowerCase();
 }
 
-function getNpcPicture(name) {
-    const key = npcKey(name);
-    if (!key) return '';
-    const path = getSettings().npcPictures[key];
-    return typeof path === 'string' ? path : '';
+/**
+ * @param {string} name
+ * @returns {string[]} paths, the main photo first
+ */
+function getNpcPictures(name) {
+    return [getSettings().npcPictures[npcKey(name)] ?? []].flat().filter(path => path && typeof path === 'string');
 }
 
-function setNpcPicture(name, path) {
+/** One photo is stored as a plain string, as before there could be several. */
+function setNpcPictures(name, paths) {
     const key = npcKey(name);
     if (!key) return;
-    getSettings().npcPictures[key] = path;
+    const { npcPictures } = getSettings();
+    if (paths.length) npcPictures[key] = paths.length > 1 ? paths : paths[0];
+    else delete npcPictures[key];
     getContext().saveSettingsDebounced();
 }
 
-function removeNpcPicture(name) {
-    const key = npcKey(name);
-    if (!key) return;
-    delete getSettings().npcPictures[key];
-    getContext().saveSettingsDebounced();
+/** After a rename, the photos come along unless the new name has its own. */
+function copyNpcPictures(from, to) {
+    const pictures = getNpcPictures(from);
+    if (pictures.length && !getNpcPictures(to).length) setNpcPictures(to, pictures);
+}
+
+/**
+ * Photos saved for a person, also when they were saved under another of their names
+ * (the lorebook entry's title, an alias).
+ * @param {string} name
+ * @param {SceneData} scene
+ * @returns {string[]}
+ */
+function findPhotos(name, scene) {
+    const own = getNpcPictures(name);
+    if (own.length) return own;
+    const id = npcIdForName(name, scene.tempNpcs);
+    const key = id && Object.keys(getSettings().npcPictures).find(k => npcIdForName(k, scene.tempNpcs) === id);
+    return key ? getNpcPictures(key) : [];
+}
+
+/**
+ * Answer the image extension's question who to show: their photos and what the scene
+ * says about them. Characters with a card and the persona fall back to their avatar.
+ * @param {{scope: string, people: import('../stable-diffusion/references.js').ReferencePerson[], location: string, time: string}} request filled in place
+ */
+async function onReferencesRequested(request) {
+    if (!getSettings().sceneTrackerEnabled) return;
+    await refreshWorldCast();
+    const scene = getSceneData();
+    const active = getActiveCharacter();
+    const cards = (getContext().groupId ? getGroupMembers() : [active]).filter(c => c && !isDirectorCharacter(c));
+    const avatarOf = card => card?.avatar && card.avatar !== 'none' ? [`characters/${encodeURIComponent(card.avatar)}`] : [];
+
+    const personFor = (name, entry = null) => {
+        const id = npcIdForName(name, scene.tempNpcs);
+        const aliases = (worldCast.npcs.find(npc => npc.id === id) ?? findTempNpc(name, scene.tempNpcs, worldCastIds))?.aliases ?? [];
+        let photos = findPhotos(name, scene);
+        if (!photos.length) photos = avatarOf(cards.find(c => sameCharacter(c.name, name)));
+        return { name, aliases, photos, clothing: entry?.clothing || '', present: !!entry };
+    };
+    const persona = entry => ({
+        name: entry?.name || name1,
+        photos: user_avatar && user_avatar !== 'user-default.png' ? [`User Avatars/${encodeURIComponent(user_avatar)}`] : [],
+        clothing: entry?.clothing || '',
+        present: true,
+    });
+    const present = scene.present.filter(p => String(p?.name || '').trim());
+    const player = present.find(p => p.role === 'user');
+
+    if (request.scope === REFERENCE_SCOPE.USER) {
+        request.people.push(persona(player));
+        return;
+    }
+    if (request.scope === REFERENCE_SCOPE.CHARACTER) {
+        // A Director card is a narrator: its avatar shows nobody in particular.
+        if (active && !isDirectorCharacter(active)) {
+            request.people.push(personFor(active.name, present.find(p => p.role !== 'user' && sameCharacter(p.name, active.name))));
+        }
+        return;
+    }
+
+    request.people.push(...present.filter(p => p.role !== 'user').map(p => personFor(p.name, p)));
+    if (player) request.people.push(persona(player));
+    if (request.scope === REFERENCE_SCOPE.SCENE) {
+        request.location = scene.location;
+        request.time = scene.time;
+        return;
+    }
+
+    // The prompt may also name someone who is elsewhere. Photos are kept for every
+    // world, so where this one's cast is known, only its own people count.
+    const inScene = new Set(present.map(p => npcIdForName(p.name, scene.tempNpcs)));
+    for (const key of Object.keys(getSettings().npcPictures)) {
+        const id = npcIdForName(key, scene.tempNpcs);
+        const known = worldCast.npcs.find(npc => npc.id === id) ?? findTempNpc(key, scene.tempNpcs, worldCastIds);
+        if (!id || inScene.has(id) || (worldCast.npcs.length && !known)) continue;
+        inScene.add(id);
+        request.people.push(personFor(known?.displayName || known?.name || key));
+    }
 }
 
 /** Safe-for-selector token derived from an NPC name. */
@@ -3679,10 +3761,11 @@ function npcSlug(name) {
  * the same NPC again toggles the popup closed.
  * @param {string} name
  * @param {string} src
+ * @param {number} [index] Which of their photos it is
  */
-function showNpcPicture(name, src) {
+function showNpcPicture(name, src, index = 0) {
     if (!src) return;
-    const forChar = `wf_npc_${npcSlug(name)}`;
+    const forChar = `wf_npc_${npcSlug(name)}${index ? `_${index}` : ''}`;
     const existing = $(`.zoomed_avatar[forChar="${forChar}"]`);
     if (existing.length) {
         existing.fadeOut(animation_duration, function () { $(this).remove(); });
@@ -3714,12 +3797,13 @@ function showNpcPicture(name, src) {
 }
 
 /**
- * Open a file picker and upload the chosen image as this NPC's picture. Mirrors
+ * Open a file picker and upload the chosen image as one of this NPC's photos. Mirrors
  * the background-upload flow: data URL → strip prefix → /api/images/upload.
  * @param {string} name
  * @param {Function} [onChange] Called after a successful upload to re-render.
+ * @param {string} [replaced] Path of the photo it replaces; otherwise it is added
  */
-function uploadNpcPicture(name, onChange) {
+function uploadNpcPicture(name, onChange, replaced = '') {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = 'image/*';
@@ -3733,7 +3817,11 @@ function uploadNpcPicture(name, onChange) {
             const ext = getFileExtension(file) || (file.type.split('/')[1] || 'png');
             const fileName = `${npcSlug(name)}_${Date.now()}`;
             const path = await saveBase64AsFile(base64, 'world_forge_npcs', fileName, ext);
-            setNpcPicture(name, path);
+            const pictures = getNpcPictures(name);
+            const index = pictures.indexOf(replaced);
+            if (index >= 0) pictures[index] = path;
+            else pictures.push(path);
+            setNpcPictures(name, pictures);
             setSceneStatus(`Saved picture for "${name}".`);
             if (typeof onChange === 'function') onChange();
         } catch (error) {
@@ -3745,34 +3833,43 @@ function uploadNpcPicture(name, onChange) {
 }
 
 /**
- * Build the portrait + picture controls for an NPC/character. With a picture:
- * the portrait shows it and clicking it opens the zoom popup, plus replace/remove
- * buttons. Without one: a placeholder whose click uploads a picture.
+ * Build the portrait + photo controls for an NPC/character. Each photo shows a
+ * thumbnail that opens the zoom popup, and buttons to replace, promote or remove it.
+ * Without any: a placeholder whose click uploads one.
  * @param {string} name
  * @param {Function} onChange Re-render callback for the owning list.
  * @returns {JQuery<HTMLElement>}
  */
 function buildNpcPortrait(name, onChange) {
-    const src = getNpcPicture(name);
+    const pictures = getNpcPictures(name);
     const $wrap = $('<div class="wf_npc_portrait_wrap"></div>');
-    const $portrait = $('<div class="wf_npc_portrait"></div>');
+    const button = (icon, title, onClick) => $('<div class="wf_npc_pic_btn"></div>')
+        .attr('title', title)
+        .append($('<i class="fa-solid"></i>').addClass(icon))
+        .on('click', (e) => { e.stopPropagation(); onClick(); });
+    const change = (paths) => { setNpcPictures(name, paths); if (typeof onChange === 'function') onChange(); };
 
-    if (src) {
-        $portrait.addClass('has_pic')
-            .css('background-image', `url("${String(src).replace(/"/g, '%22')}")`)
-            .attr('title', 'Show picture')
-            .on('click', () => showNpcPicture(name, src));
-        const $replace = $('<div class="wf_npc_pic_btn" title="Replace picture"><i class="fa-solid fa-camera"></i></div>')
-            .on('click', (e) => { e.stopPropagation(); uploadNpcPicture(name, onChange); });
-        const $remove = $('<div class="wf_npc_pic_btn" title="Remove picture"><i class="fa-solid fa-trash-can"></i></div>')
-            .on('click', (e) => { e.stopPropagation(); removeNpcPicture(name); if (typeof onChange === 'function') onChange(); });
-        $wrap.append($portrait, $replace, $remove);
-    } else {
-        $portrait.addClass('no_pic')
+    if (!pictures.length) {
+        return $wrap.append($('<div class="wf_npc_portrait no_pic"></div>')
             .attr('title', 'Add picture')
             .html('<i class="fa-solid fa-user"></i>')
-            .on('click', () => uploadNpcPicture(name, onChange));
-        $wrap.append($portrait);
+            .on('click', () => uploadNpcPicture(name, onChange)));
+    }
+
+    pictures.forEach((src, index) => {
+        const others = pictures.filter((_, i) => i !== index);
+        $wrap.append($('<div class="wf_npc_portrait has_pic"></div>')
+            .toggleClass('wf_npc_portrait_extra', index > 0)
+            .css('background-image', `url("${String(src).replace(/"/g, '%22')}")`)
+            .attr('title', index ? 'Show photo' : 'Show picture')
+            .on('click', () => showNpcPicture(name, src, index)));
+        $wrap.append(index
+            ? button('fa-star', 'Make this the main picture', () => change([src, ...others]))
+            : button('fa-camera', 'Replace picture', () => uploadNpcPicture(name, onChange, src)));
+        $wrap.append(button('fa-trash-can', index ? 'Remove photo' : 'Remove picture', () => change(others)));
+    });
+    if (pictures.length < MAX_PHOTOS_PER_PERSON) {
+        $wrap.append(button('fa-plus', 'Add another photo (used as a reference when generating images)', () => uploadNpcPicture(name, onChange)));
     }
     return $wrap;
 }
@@ -4005,8 +4102,7 @@ async function storeTempNpcs(items, { id = '', enter = false, person: extra } = 
         saved.push(npc);
         // A rename keeps their place in the scene and their portrait.
         for (const person of inScene) {
-            const picture = getNpcPicture(person.name);
-            if (picture && !getNpcPicture(npc.name)) setNpcPicture(npc.name, picture);
+            copyNpcPictures(person.name, npc.name);
             person.name = npc.name;
         }
         if (enter) addToScene(scene, npc);
@@ -4773,6 +4869,7 @@ function initSceneTrackerUI() {
 export function init() {
     getSettings();
     eventSource.on(event_types.CHAT_COMPLETION_PROMPT_READY, onChatCompletionPromptReady);
+    eventSource.on(event_types.SD_REFERENCES_REQUESTED, onReferencesRequested);
     eventSource.on(event_types.CHAT_DELETED, onChatDeleted);
     eventSource.on(event_types.GROUP_CHAT_DELETED, onChatDeleted);
     eventSource.on(event_types.CHAT_CHANGED, migrateOwnedBookToConstant);

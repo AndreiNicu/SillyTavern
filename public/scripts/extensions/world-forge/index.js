@@ -3702,18 +3702,18 @@ async function onReferencesRequested(request) {
     const cards = (getContext().groupId ? getGroupMembers() : [active]).filter(c => c && !isDirectorCharacter(c));
     const avatarOf = card => card?.avatar && card.avatar !== 'none' ? [`characters/${encodeURIComponent(card.avatar)}`] : [];
 
-    const personFor = (name, entry = null) => {
+    const personFor = (name, entry = null, isPresent = !!entry) => {
         const id = npcIdForName(name, scene.tempNpcs);
         const aliases = (worldCast.npcs.find(npc => npc.id === id) ?? findTempNpc(name, scene.tempNpcs, worldCastIds))?.aliases ?? [];
         let photos = findPhotos(name, scene);
         if (!photos.length) photos = avatarOf(cards.find(c => sameCharacter(c.name, name)));
-        return { name, aliases, photos, clothing: entry?.clothing || '', present: !!entry };
+        return { name, aliases, photos, clothing: entry?.clothing || '', present: isPresent };
     };
-    const persona = entry => ({
+    const persona = (entry, isPresent = true) => ({
         name: entry?.name || name1,
         photos: user_avatar && user_avatar !== 'user-default.png' ? [`User Avatars/${encodeURIComponent(user_avatar)}`] : [],
         clothing: entry?.clothing || '',
-        present: true,
+        present: isPresent,
     });
     const present = scene.present.filter(p => String(p?.name || '').trim());
     const player = present.find(p => p.role === 'user');
@@ -3723,9 +3723,12 @@ async function onReferencesRequested(request) {
         return;
     }
     if (request.scope === REFERENCE_SCOPE.CHARACTER) {
+        // In a group, whoever spoke last, as the image extension does for avatars.
+        const lastAvatar = getContext().groupId && getContext().chat.findLast(m => !m.is_system && !m.is_user)?.original_avatar;
+        const character = getContext().groupId ? cards.find(c => c.avatar === lastAvatar) : active;
         // A Director card is a narrator: its avatar shows nobody in particular.
-        if (active && !isDirectorCharacter(active)) {
-            request.people.push(personFor(active.name, present.find(p => p.role !== 'user' && sameCharacter(p.name, active.name))));
+        if (character && !isDirectorCharacter(character)) {
+            request.people.push(personFor(character.name, present.find(p => p.role !== 'user' && sameCharacter(p.name, character.name))));
         }
         return;
     }
@@ -3738,9 +3741,19 @@ async function onReferencesRequested(request) {
         return;
     }
 
+    // The chat's own cards and the persona can be named before the first scan too;
+    // until then they count as being in the scene.
+    const inScene = new Set(present.map(p => npcIdForName(p.name, scene.tempNpcs)));
+    for (const card of cards) {
+        const id = npcIdForName(card.name, scene.tempNpcs);
+        if (!id || inScene.has(id)) continue;
+        inScene.add(id);
+        request.people.push(personFor(card.name, null, !present.length));
+    }
+    if (!player) request.people.push(persona(null, !present.length));
+
     // The prompt may also name someone who is elsewhere. Photos are kept for every
     // world, so where this one's cast is known, only its own people count.
-    const inScene = new Set(present.map(p => npcIdForName(p.name, scene.tempNpcs)));
     for (const key of Object.keys(getSettings().npcPictures)) {
         const id = npcIdForName(key, scene.tempNpcs);
         const known = worldCast.npcs.find(npc => npc.id === id) ?? findTempNpc(key, scene.tempNpcs, worldCastIds);
@@ -3821,7 +3834,7 @@ function uploadNpcPicture(name, onChange, replaced = '') {
             const index = pictures.indexOf(replaced);
             if (index >= 0) pictures[index] = path;
             else pictures.push(path);
-            setNpcPictures(name, pictures);
+            setNpcPictures(name, pictures.slice(0, MAX_PHOTOS_PER_PERSON));
             setSceneStatus(`Saved picture for "${name}".`);
             if (typeof onChange === 'function') onChange();
         } catch (error) {
@@ -3843,7 +3856,8 @@ function uploadNpcPicture(name, onChange, replaced = '') {
 function buildNpcPortrait(name, onChange) {
     const pictures = getNpcPictures(name);
     const $wrap = $('<div class="wf_npc_portrait_wrap"></div>');
-    const button = (icon, title, onClick) => $('<div class="wf_npc_pic_btn"></div>')
+    const button = (icon, title, onClick) => $('<div class="wf_npc_pic_btn interactable" role="button"></div>')
+        .attr('aria-label', title)
         .attr('title', title)
         .append($('<i class="fa-solid"></i>').addClass(icon))
         .on('click', (e) => { e.stopPropagation(); onClick(); });

@@ -26,6 +26,17 @@ describe('who is in the picture', () => {
         expect(isMentioned('Rose in a garden', rose)).toBe(true);
     });
 
+    test('finds people elsewhere whose name has small words in it', () => {
+        const away = name => ({ name, photos: ['p'], present: false });
+        for (const name of ['Anna von Berg', 'Elena de la Cruz', 'Jan van der Waals', 'the Fox']) {
+            expect(isMentioned(`${name} at the library`, away(name))).toBe(true);
+            expect(isMentioned(`${name.toLowerCase()} at the library`, away(name))).toBe(false);
+        }
+        expect(isMentioned('Anna Von Berg smiles', away('Anna von Berg'))).toBe(true);
+        // Photos are stored under the lowercase name
+        expect(isMentioned('Elena de la Cruz smiles', away('elena de la cruz'))).toBe(true);
+    });
+
     test('a scene shows everyone, those named first; free text only those named', () => {
         const people = [anna, black, tom, { name: 'Nobody', photos: [] }];
         expect(choosePeople(people, REFERENCE_SCOPE.SCENE, 'Tom waves').map(x => x.name)).toEqual(['Tom', 'Anna Larsson', 'Mr. Black']);
@@ -83,12 +94,21 @@ describe('NanoGPT catalog', () => {
         expect(getReferenceSupport(undefined)).toEqual({ max: 0, maxPrompt: 0 });
     });
 
+    test('leaves out tools that take an image but no prompt', () => {
+        const model = input_modalities => ({ architecture: { input_modalities }, capabilities: { image_to_image: true }, supported_parameters: { max_input_images: 1 } });
+        expect(getReferenceSupport(model(['image'])).max).toBe(0);
+        expect(getReferenceSupport(model(['text', 'image'])).max).toBe(1);
+    });
+
     const sizes = [
         [{ resolutions: ['1k', '2k', '4k'], aspect_ratio: ['auto', '1:1', '2:3', '16:9'] }, { resolution: '1k', aspect_ratio: '2:3' }],
         [{ resolutions: ['auto', '1024*1024', '1024*1536', '1536*1024'] }, { resolution: '1024*1536' }],
         [{ resolutions: ['square_hd', 'portrait_4_3', 'landscape_4_3'] }, { resolution: 'portrait_4_3' }],
         [{ resolutions: ['1:1', '2:3', '1k', '2k'] }, { resolution: '2:3' }],
         [{ resolutions: ['auto'] }, {}],
+        // meta/muse-image-2 gives a range instead of a list
+        [{ resolutions: ['auto', '1:1', '2:3'], aspect_ratio: { min: '1:4', max: '4:1' } }, { resolution: '2:3' }],
+        [{ resolutions: { min: '1k', max: '4k' } }, {}],
     ];
 
     test('fits a size in pixels to what the model offers', () => {

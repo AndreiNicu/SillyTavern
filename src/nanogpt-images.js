@@ -34,12 +34,18 @@ export function findCatalogModel(model, catalog) {
     return sameName.length === 1 ? sameName[0] : undefined;
 }
 
+/** The catalog gives most options as a list, but some models have a range or nothing. */
+const listOf = value => Array.isArray(value) ? value : [];
+
 /**
  * What a catalog model accepts beside the prompt.
  * @param {any} entry
  * @returns {{max: number, maxPrompt: number}} `max` 0: no reference images; `maxPrompt` 0: no known limit
  */
 export function getReferenceSupport(entry) {
+    // Upscalers, background removers and the like take an image but no prompt.
+    const inputs = listOf(entry?.architecture?.input_modalities);
+    if (inputs.length && !inputs.includes('text')) return { max: 0, maxPrompt: 0 };
     const limit = Number(entry?.supported_parameters?.max_input_images);
     // Some image-to-image models (Flux Kontext) don't list a limit; one is always safe.
     const max = limit > 0 ? limit : (entry?.capabilities?.image_to_image ? 1 : 0);
@@ -67,7 +73,7 @@ export function pickImageSize(entry, width, height) {
     const sizes = [];
     const shapes = [];
     const tiers = [];
-    for (const value of entry?.supported_parameters?.resolutions ?? []) {
+    for (const value of listOf(entry?.supported_parameters?.resolutions)) {
         const text = String(value);
         const pixels = text.match(/^(\d{3,})[x*](\d{3,})$/);
         const ratio = text.match(/^([\d.]+):([\d.]+)$/);
@@ -86,7 +92,7 @@ export function pickImageSize(entry, width, height) {
         ?? best(tiers, x => Math.abs(Math.log(x.side / side)));
     if (resolution) result.resolution = resolution.value;
 
-    const ratios = (entry?.supported_parameters?.aspect_ratio ?? [])
+    const ratios = listOf(entry?.supported_parameters?.aspect_ratio)
         .map(value => ({ value: String(value), parts: String(value).split(':').map(Number) }))
         .filter(x => x.parts.length === 2 && x.parts.every(n => n > 0))
         .map(x => ({ value: x.value, w: x.parts[0], h: x.parts[1] }));

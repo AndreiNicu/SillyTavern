@@ -35,6 +35,8 @@ export const REFERENCE_SCOPE = Object.freeze({
 export const MAX_PHOTOS_PER_PERSON = 4;
 
 const TITLES = new Set(['mr', 'mrs', 'ms', 'miss', 'dr', 'sir', 'lady', 'lord', 'the', 'von', 'van', 'de', 'of']);
+/** Words inside a name that are often written small: "Elena de la Cruz". */
+const PARTICLES = new Set(['von', 'van', 'de', 'der', 'den', 'del', 'della', 'di', 'da', 'do', 'dos', 'du', 'la', 'le', 'el', 'al', 'bin', 'ibn', 'ter', 'zu', 'of', 'the', 'and']);
 const clean = text => String(text ?? '').replace(/\s+/g, ' ').trim();
 
 /** True when `name` stands in `text` as whole words. */
@@ -44,6 +46,17 @@ function hasWords(text, name, flags) {
 }
 
 const capitalized = word => word.charAt(0).toUpperCase() + word.slice(1);
+
+/** True when `text` has the name written as a name; particles inside it may be small. */
+function hasName(text, name) {
+    const words = clean(name).split(' ');
+    const full = words.map(capitalized);
+    const small = full.map((word, i) => i && PARTICLES.has(word.toLowerCase()) ? word.toLowerCase() : word);
+    const spellings = [full.join(' '), small.join(' ')];
+    // As stored too ("the Fox"), unless that is all lowercase and could be ordinary words.
+    if (/\p{Lu}/u.test(name)) spellings.push(name);
+    return spellings.some(spelling => hasWords(text, spelling, ''));
+}
 
 /**
  * Whether a prompt names a person. Someone in the scene is found by their full name,
@@ -58,12 +71,12 @@ export function isMentioned(text, person) {
     const prompt = String(text ?? '');
     const names = [person.name, ...(person.aliases ?? [])].map(clean).filter(Boolean);
     if (!person.present) {
-        return names.some(name => hasWords(prompt, name.split(' ').map(capitalized).join(' '), ''));
+        return names.some(name => hasName(prompt, name));
     }
     const isTitle = word => TITLES.has(word.toLowerCase().replace(/\.$/, ''));
     const words = clean(person.name).split(' ');
     const anyCase = [clean(person.name), ...names.filter(name => name.includes(' ')), ...(isTitle(words[0]) ? [] : [words[0]])];
-    const asName = [...names, ...words.filter(word => word.length > 2 && !isTitle(word))];
+    const asName = [...names, ...words.filter(word => word.length > 2 && !isTitle(word) && !PARTICLES.has(word.toLowerCase()))];
     return anyCase.some(name => hasWords(prompt, name, 'i')) || asName.some(name => hasWords(prompt, capitalized(name), ''));
 }
 

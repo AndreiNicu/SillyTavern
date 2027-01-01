@@ -397,10 +397,10 @@ const defaultSettings = {
     // Google settings
     google_api: 'makersuite',
     google_enhance: true,
+    google_duration: 6,
 
     // NanoGPT settings
     nanogpt_references: true,
-    google_duration: 6,
 };
 
 const writePromptFieldsDebounced = debounce(writePromptFields, debounce_timeout.relaxed);
@@ -3113,7 +3113,7 @@ async function canSendReferences() {
 
     if (!noReferencesNotified.has(model)) {
         noReferencesNotified.add(model);
-        toastr.info(t`Generating from text only: as far as NanoGPT's model list says, this model takes no reference photos.`, 'Image Generation');
+        toastr.info(t`This model does not accept reference photos. Generating from text only.`, 'Image Generation');
     }
 
     return false;

@@ -12,6 +12,7 @@ import mime from 'mime-types';
 import { delay, getBasicAuthHeader, isValidUrl, mergeObjectWithYaml, tryParse } from '../util.js';
 import { readSecret, SECRET_KEYS } from './secrets.js';
 import { NANOGPT_HOST } from '../nanogpt-host.js';
+import { NANOGPT_IMAGE_API, findCatalogModel, getImageFormat, getReferenceSupport, pickImageSize } from '../nanogpt-images.js';
 import { getFileNameValidationFunction } from '../middleware/validateFileName.js';
 import { AIMLAPI_HEADERS, MINIMAX_ENDPOINT } from '../constants.js';
 import { getUntrustedRequestAgent } from '../private-request-filter.js';
@@ -1390,6 +1391,59 @@ chutes.post('/generate', async (request, response) => {
 
 const nanogpt = express.Router();
 
+const NANOGPT_CATALOG_TTL = 60 * 60 * 1000;
+let nanogptCatalog = { expires: 0, models: [] };
+
+/**
+ * Gets the Image API catalog, which says what each model accepts. Kept for an hour.
+ * @returns {Promise<any[]>} Empty if it can't be read
+ */
+async function getNanoGptCatalog() {
+    if (nanogptCatalog.expires > Date.now()) {
+        return nanogptCatalog.models;
+    }
+
+    try {
+        const result = await fetch(`${NANOGPT_IMAGE_API}/models`, { signal: AbortSignal.timeout(15000) });
+        if (!result.ok) {
+            throw new Error(`HTTP ${result.status}`);
+        }
+        /** @type {any} */
+        const data = await result.json();
+        if (!Array.isArray(data?.data)) {
+            throw new Error('unexpected format');
+        }
+        nanogptCatalog = { expires: Date.now() + NANOGPT_CATALOG_TTL, models: data.data };
+    } catch (error) {
+        console.warn('NanoGPT image catalog could not be read, reference photos may be unavailable.', error);
+    }
+
+    return nanogptCatalog.models;
+}
+
+/**
+ * Gets the image out of a NanoGPT response. Large images come as a download URL.
+ * @param {any} data
+ * @returns {Promise<string>} Base64, or '' if there is none
+ */
+async function readNanoGptImage(data) {
+    const choice = data?.data?.[0];
+    if (choice?.b64_json) {
+        return choice.b64_json;
+    }
+
+    if (!choice?.url) {
+        return '';
+    }
+
+    const result = await fetch(choice.url);
+    if (!result.ok) {
+        console.warn('NanoGPT image download failed.', result.status);
+        return '';
+    }
+    return Buffer.from(await result.arrayBuffer()).toString('base64');
+}
+
 nanogpt.post('/models', async (request, response) => {
     try {
         const key = readSecret(request.user.directories, SECRET_KEYS.NANOGPT);
@@ -1421,7 +1475,12 @@ nanogpt.post('/models', async (request, response) => {
             return response.sendStatus(500);
         }
 
-        const models = Object.values(imageModels).map(x => ({ value: x.model, text: x.name }));
+        const catalog = await getNanoGptCatalog();
+        const models = Object.values(imageModels).map(x => {
+            const entry = findCatalogModel(x, catalog);
+            const support = getReferenceSupport(entry);
+            return { value: x.model, text: x.name, ...(support.max > 0 && { references: { id: entry.id, ...support } }) };
+        });
         return response.send(models);
     } catch (error) {
         console.error(error);
@@ -1457,18 +1516,7 @@ nanogpt.post('/generate', async (request, response) => {
 
         /** @type {any} */
         const data = await result.json();
-        const choice = data?.data?.[0];
-        let image = choice?.b64_json;
-
-        // Large images are returned as a download URL instead of inline base64.
-        if (!image && choice?.url) {
-            const imageResult = await fetch(choice.url);
-            if (!imageResult.ok) {
-                console.warn('NanoGPT image download failed.', imageResult.status);
-                return response.sendStatus(500);
-            }
-            image = Buffer.from(await imageResult.arrayBuffer()).toString('base64');
-        }
+        const image = await readNanoGptImage(data);
 
         if (!image) {
             console.warn('NanoGPT returned invalid data.');
@@ -1476,6 +1524,57 @@ nanogpt.post('/generate', async (request, response) => {
         }
 
         return response.send({ image });
+    } catch (error) {
+        console.error(error);
+        return response.sendStatus(500);
+    }
+});
+
+nanogpt.post('/generate-with-references', async (request, response) => {
+    try {
+        const key = readSecret(request.user.directories, SECRET_KEYS.NANOGPT);
+
+        if (!key) {
+            console.warn('NanoGPT key not found.');
+            return response.sendStatus(400);
+        }
+
+        const { model, prompt, width, height, references } = request.body;
+        const isImage = x => typeof x === 'string' && x.startsWith('data:image/');
+
+        if (!model || !prompt || !Array.isArray(references) || !references.length || !references.every(isImage)) {
+            return response.status(400).send('A model, a prompt and reference images are required.');
+        }
+
+        const entry = (await getNanoGptCatalog()).find(x => x?.id === model);
+        const body = { model, prompt, n: 1, ...pickImageSize(entry, Number(width), Number(height)) };
+        console.debug('NanoGPT request:', { ...body, input_references: `${references.length} image(s)` });
+
+        const result = await fetch(NANOGPT_IMAGE_API, {
+            method: 'POST',
+            body: JSON.stringify({ ...body, input_references: references }),
+            headers: {
+                'x-api-key': key,
+                'Content-Type': 'application/json',
+            },
+        });
+
+        if (!result.ok) {
+            const text = await result.text();
+            console.warn('NanoGPT returned an error.', text);
+            /** @type {any} */
+            const error = tryParse(text);
+            return response.status(500).send(error?.error?.message || error?.message || text);
+        }
+
+        const image = await readNanoGptImage(await result.json());
+
+        if (!image) {
+            console.warn('NanoGPT returned invalid data.');
+            return response.sendStatus(500);
+        }
+
+        return response.send({ image, format: getImageFormat(image) });
     } catch (error) {
         console.error(error);
         return response.sendStatus(500);

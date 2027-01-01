@@ -162,6 +162,7 @@ describe('NanoGPT host selection', () => {
         test('legacy image models and generation', async () => {
             fetchMock
                 .mockResolvedValueOnce(jsonResponse({ models: { image: { m1: { model: 'm1', name: 'Model 1' } } } }))
+                .mockResolvedValueOnce(jsonResponse({ data: [] }))
                 .mockResolvedValueOnce(jsonResponse({ data: [{ b64_json: 'QUJD' }] }));
             const base = await start(value, '../src/endpoints/stable-diffusion.js', '/sd', 'router');
             const models = await post(`${base}/nanogpt/models`);
@@ -171,8 +172,9 @@ describe('NanoGPT host selection', () => {
             expect(generated.status).toBe(200);
             expect(await generated.json()).toEqual({ image: 'QUJD' });
             expect(fetchMock.mock.calls[0][0]).toBe(`${host}/api/models`);
-            expect(fetchMock.mock.calls[1][0]).toBe(`${host}/api/generate-image`);
-            expect(fetchMock.mock.calls[1][1]).toEqual({
+            expect(fetchMock.mock.calls[1][0]).toBe(`${host}/api/v1/images/models`);
+            expect(fetchMock.mock.calls[2][0]).toBe(`${host}/api/generate-image`);
+            expect(fetchMock.mock.calls[2][1]).toEqual({
                 method: 'POST',
                 body: JSON.stringify({ prompt: 'cat' }),
                 headers: { 'x-api-key': 'test-key', 'Content-Type': 'application/json' },

@@ -152,6 +152,8 @@ declare global {
     interface ImageGenerationAttachmentProps {
         generation_type?: number;
         negative?: string;
+        /** People whose photos went out with the prompt, reused on swipes. */
+        references?: import('./scripts/extensions/stable-diffusion/references.js').ReferenceSet;
         width?: number;
         height?: number;
     }

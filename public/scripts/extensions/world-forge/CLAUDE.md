@@ -30,6 +30,10 @@ root):
 
 "Suggest profile" (`onTempNpcSuggest`, prompt in `tempNpcSuggestPrompt`) has the side LLM fill the add/edit form from the recent messages. It never saves, and it replaces only empty fields and its own unchanged suggestions. `age` and `voice` mirror what World-Forge requires of every roster NPC (Architect §7.E); entries saved before those fields existed have them empty.
 
+## Reference photos for image generation (consumer-only, no contract)
+
+`npcPictures` holds one path or an array of up to four, the main one first. `onReferencesRequested` answers the image extension's `SD_REFERENCES_REQUESTED` event with the photos, clothing, location and time of the people a picture is about; choosing among them, sharing out the model's limit and the prompt text are in `stable-diffusion/references.js` (pure, unit-tested). Only NanoGPT sends them so far (`src/nanogpt-images.js`).
+
 ## If those expectations actually change, it's a contract change
 
 1. Edit the **canonical** copy in the **World-Forge** repo (`contracts/` there) — never the mirror here.

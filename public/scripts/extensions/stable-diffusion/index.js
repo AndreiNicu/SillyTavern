@@ -29,6 +29,7 @@ import {
 import { selected_group } from '../../group-chats.js';
 import {
     clamp,
+    createThumbnail,
     debounce,
     deepMerge,
     delay,
@@ -64,6 +65,7 @@ import { oai_settings } from '../../openai.js';
 import { power_user } from '/scripts/power-user.js';
 import { MacrosParser } from '/scripts/macros.js';
 import { ActionLoaderHandle, loader } from '/scripts/action-loader.js';
+import { REFERENCE_SCOPE, allotPhotos, buildReferencePrompt, choosePeople, namingInstruction } from './references.js';
 
 export { MODULE_NAME };
 
@@ -135,6 +137,30 @@ const multimodalMap = {
     [generationMode.USER]: generationMode.USER_MULTIMODAL,
     [generationMode.FACE]: generationMode.FACE_MULTIMODAL,
 };
+
+/** Whose reference photos go with each mode. Modes not listed (backgrounds) get none. */
+const referenceScopes = {
+    [generationMode.SCENARIO]: REFERENCE_SCOPE.SCENE,
+    [generationMode.NOW]: REFERENCE_SCOPE.SCENE,
+    [generationMode.RAW_LAST]: REFERENCE_SCOPE.SCENE,
+    [generationMode.CHARACTER]: REFERENCE_SCOPE.CHARACTER,
+    [generationMode.FACE]: REFERENCE_SCOPE.CHARACTER,
+    [generationMode.CHARACTER_MULTIMODAL]: REFERENCE_SCOPE.CHARACTER,
+    [generationMode.FACE_MULTIMODAL]: REFERENCE_SCOPE.CHARACTER,
+    [generationMode.USER]: REFERENCE_SCOPE.USER,
+    [generationMode.USER_MULTIMODAL]: REFERENCE_SCOPE.USER,
+    [generationMode.FREE]: REFERENCE_SCOPE.MENTIONED,
+    [generationMode.FREE_EXTENDED]: REFERENCE_SCOPE.MENTIONED,
+};
+
+/** Longest side of a reference photo as sent. */
+const REFERENCE_PHOTO_SIZE = 1280;
+
+/** What each NanoGPT model accepts as reference images: model → {id, max, maxPrompt}. */
+const nanoGptReferences = new Map();
+
+/** NanoGPT models the user was already told take no reference photos. */
+const noReferencesNotified = new Set();
 
 const modeLabels = {
     [generationMode.TOOL]: 'Function Tool Prompt Description',
@@ -372,6 +398,9 @@ const defaultSettings = {
     google_api: 'makersuite',
     google_enhance: true,
     google_duration: 6,
+
+    // NanoGPT settings
+    nanogpt_references: true,
 };
 
 const writePromptFieldsDebounced = debounce(writePromptFields, debounce_timeout.relaxed);
@@ -584,6 +613,7 @@ async function loadSettings() {
     $('#sd_minimax_style_type').val(extension_settings.sd.minimax_style_type);
     $('#sd_google_api').val(extension_settings.sd.google_api);
     $('#sd_google_enhance').prop('checked', extension_settings.sd.google_enhance);
+    $('#sd_nanogpt_references').prop('checked', extension_settings.sd.nanogpt_references);
     $('#sd_google_duration').val(extension_settings.sd.google_duration);
 
     for (const style of extension_settings.sd.styles) {
@@ -2306,7 +2336,10 @@ async function loadNanoGPTModels() {
     });
 
     if (result.ok) {
-        return await result.json();
+        const models = await result.json();
+        nanoGptReferences.clear();
+        models.forEach(model => model.references && nanoGptReferences.set(model.value, model.references));
+        return models;
     }
 
     return [];
@@ -3060,6 +3093,62 @@ function ensureSelectionExists(setting, selector) {
 }
 
 /**
+ * Whether reference photos can go out with the current source and model. Says so, once
+ * per model, when the model is what stands in the way.
+ * @returns {Promise<boolean>}
+ */
+async function canSendReferences() {
+    if (extension_settings.sd.source !== sources.nanogpt || !extension_settings.sd.nanogpt_references) {
+        return false;
+    }
+
+    if (!nanoGptReferences.size) {
+        await loadNanoGPTModels();
+    }
+
+    const model = extension_settings.sd.model;
+    if (nanoGptReferences.get(model)?.max > 0) {
+        return true;
+    }
+
+    if (!noReferencesNotified.has(model)) {
+        noReferencesNotified.add(model);
+        toastr.info(t`This model does not accept reference photos. Generating from text only.`, 'Image Generation');
+    }
+
+    return false;
+}
+
+/**
+ * Asks other extensions (the Scene Tracker) who to show in a picture.
+ * @param {string|undefined} scope One of REFERENCE_SCOPE
+ * @returns {Promise<import('./references.js').ReferenceSet|null>} null when there are no photos to send
+ */
+async function requestReferences(scope) {
+    if (!scope || extension_settings.sd.source !== sources.nanogpt || !extension_settings.sd.nanogpt_references) {
+        return null;
+    }
+
+    const request = { scope, people: [], location: '', time: '' };
+    await eventSource.emit(event_types.SD_REFERENCES_REQUESTED, request);
+    const { location, time } = request;
+    const people = request.people.filter(person => person?.photos?.length);
+    return people.length ? { people, location, time } : null;
+}
+
+/**
+ * Narrows the references down to the people the finished prompt should show.
+ * @param {import('./references.js').ReferenceSet|null} references
+ * @param {string} scope One of REFERENCE_SCOPE
+ * @param {string} prompt
+ * @returns {Promise<import('./references.js').ReferenceSet|null>}
+ */
+async function finalizeReferences(references, scope, prompt) {
+    const people = references ? choosePeople(references.people, scope, prompt) : [];
+    return people.length && await canSendReferences() ? { ...references, people } : null;
+}
+
+/**
  * Generates an image based on the given trigger word.
  * @param {string} initiator The initiator of the image generation
  * @param {Record<string, object>} args Command arguments
@@ -3129,14 +3218,21 @@ async function generatePicture(initiator, args, trigger, message, callback) {
     try {
         const combineNegatives = (prefix) => { negativePromptPrefix = combinePrefixes(negativePromptPrefix, prefix); };
 
+        const referenceScope = referenceScopes[generationType];
+        const availableReferences = await requestReferences(referenceScope);
+        const naming = availableReferences && referenceScope === REFERENCE_SCOPE.SCENE && await canSendReferences()
+            ? namingInstruction(availableReferences.people)
+            : '';
+
         // generate the text prompt for the image
-        let prompt = await getPrompt(generationType, message, trigger, quietPrompt, combineNegatives);
+        let prompt = await getPrompt(generationType, message, trigger, quietPrompt + naming, combineNegatives);
         console.log('Processed image prompt:', prompt);
 
         // Extension hook for prompt processing
         const eventData = { prompt, generationType, message, trigger };
         await eventSource.emit(event_types.SD_PROMPT_PROCESSING, eventData);
         prompt = eventData.prompt; // Allow extensions to modify the prompt
+        const references = await finalizeReferences(availableReferences, referenceScope, prompt);
 
         if (typeof args?._abortController?.addEventListener === 'function') {
             args._abortController.addEventListener('abort', stopListener);
@@ -3152,7 +3248,7 @@ async function generatePicture(initiator, args, trigger, message, callback) {
         });
 
         // generate the image
-        imagePath = await sendGenerationRequest(generationType, prompt, negativePromptPrefix, characterName, callback, initiator, abortController.signal);
+        imagePath = await sendGenerationRequest(generationType, prompt, negativePromptPrefix, characterName, callback, initiator, abortController.signal, references);
     } catch (err) {
         // Check if this was an intentional abort by user
         if (abortController.signal.aborted) {
@@ -3394,9 +3490,10 @@ async function generatePrompt(quietPrompt) {
  * @param {function} callback Callback function to be called after image generation
  * @param {string} initiator The initiator of the image generation
  * @param {AbortSignal} signal Abort signal to cancel the request
+ * @param {import('./references.js').ReferenceSet|null} [references] People whose photos go with the prompt
  * @returns
  */
-async function sendGenerationRequest(generationType, prompt, additionalNegativePrefix, characterName, callback, initiator, signal) {
+async function sendGenerationRequest(generationType, prompt, additionalNegativePrefix, characterName, callback, initiator, signal, references = null) {
     const noCharPrefix = [generationMode.FREE, generationMode.BACKGROUND, generationMode.USER, generationMode.USER_MULTIMODAL, generationMode.FREE_EXTENDED];
     const isCharChat = this_chid !== undefined && !selected_group;
     const ignoreNoCharForSwipe = initiator === initiators.swipe && isCharChat;
@@ -3477,7 +3574,7 @@ async function sendGenerationRequest(generationType, prompt, additionalNegativeP
                 result = await generateElectronHubImage(prefixedPrompt, signal);
                 break;
             case sources.nanogpt:
-                result = await generateNanoGPTImage(prefixedPrompt, negativePrompt, signal);
+                result = await generateNanoGPTImage(prefixedPrompt, negativePrompt, signal, references);
                 break;
             case sources.bfl:
                 result = await generateBflImage(prefixedPrompt, signal);
@@ -3534,7 +3631,7 @@ async function sendGenerationRequest(generationType, prompt, additionalNegativeP
     const base64Image = await saveBase64AsFile(result.data, characterName, filename, result.format);
     callback
         ? await callback(prompt, base64Image, generationType, additionalNegativePrefix, initiator, prefixedPrompt, result.format)
-        : await sendMessage(prompt, base64Image, generationType, additionalNegativePrefix, initiator, prefixedPrompt, result.format);
+        : await sendMessage(prompt, base64Image, generationType, additionalNegativePrefix, initiator, prefixedPrompt, result.format, references);
     return base64Image;
 }
 
@@ -4547,13 +4644,81 @@ async function generateElectronHubImage(prompt, signal) {
 }
 
 /**
+ * Loads the photos to send, scaled down. A photo that can't be read is left out.
+ * @param {import('./references.js').ReferencePerson[]} people
+ * @returns {Promise<{people: import('./references.js').ReferencePerson[], images: string[]}>} Data URLs, in the order of the people's photos
+ */
+async function loadReferencePhotos(people) {
+    const loaded = await Promise.all(people.map(async person => {
+        const images = await Promise.all(person.photos.map(async url => {
+            try {
+                const response = await fetch(url);
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}`);
+                }
+                return await createThumbnail(await getBase64Async(await response.blob()), REFERENCE_PHOTO_SIZE, REFERENCE_PHOTO_SIZE);
+            } catch (error) {
+                console.warn('SD: could not load reference photo', url, error);
+                return '';
+            }
+        }));
+        return { person: { ...person, photos: person.photos.filter((_, i) => images[i]) }, images: images.filter(Boolean) };
+    }));
+    const usable = loaded.filter(x => x.images.length);
+    return { people: usable.map(x => x.person), images: usable.flatMap(x => x.images) };
+}
+
+/**
+ * Generates an image with reference photos using the NanoGPT Image API.
+ * @param {string} prompt - The main instruction used to guide the image generation.
+ * @param {string} negativePrompt - The instruction used to restrict the image generation.
+ * @param {AbortSignal} signal - An AbortSignal object that can be used to cancel the request.
+ * @param {import('./references.js').ReferenceSet} references - People whose photos go with the prompt.
+ * @returns {Promise<{format: string, data: string}|null>} - null when none of the photos could be loaded.
+ */
+async function generateNanoGPTImageWithReferences(prompt, negativePrompt, signal, references) {
+    const support = nanoGptReferences.get(extension_settings.sd.model);
+    const { people, images } = await loadReferencePhotos(allotPhotos(references.people, support?.max));
+
+    if (!images.length) {
+        toastr.warning(t`The reference photos could not be loaded. Generating from text only.`, 'Image Generation');
+        return null;
+    }
+
+    const result = await fetch('/api/sd/nanogpt/generate-with-references', {
+        method: 'POST',
+        headers: getRequestHeaders(),
+        signal: signal,
+        body: JSON.stringify({
+            model: support.id,
+            prompt: buildReferencePrompt(prompt, { ...references, people }, { negative: negativePrompt, maxLength: support.maxPrompt }),
+            width: parseInt(extension_settings.sd.width),
+            height: parseInt(extension_settings.sd.height),
+            references: images,
+        }),
+    });
+
+    if (!result.ok) {
+        throw new Error(await result.text());
+    }
+
+    const data = await result.json();
+    return { format: data.format, data: data.image };
+}
+
+/**
  * Generates an image using the NanoGPT API.
  * @param {string} prompt - The main instruction used to guide the image generation.
  * @param {string} negativePrompt - The instruction used to restrict the image generation.
  * @param {AbortSignal} signal - An AbortSignal object that can be used to cancel the request.
  * @returns {Promise<{format: string, data: string}>} - A promise that resolves when the image generation and processing are complete.
  */
-async function generateNanoGPTImage(prompt, negativePrompt, signal) {
+async function generateNanoGPTImage(prompt, negativePrompt, signal, references = null) {
+    const withReferences = references && await generateNanoGPTImageWithReferences(prompt, negativePrompt, signal, references);
+    if (withReferences) {
+        return withReferences;
+    }
+
     const result = await fetch('/api/sd/nanogpt/generate', {
         method: 'POST',
         headers: getRequestHeaders(),
@@ -5127,7 +5292,7 @@ async function onComfyRenameWorkflowClick() {
  * @param {string} prefixedPrompt Prompt with an attached specific prefix
  * @param {string} format Format of the image (e.g., 'png', 'jpg')
  */
-async function sendMessage(prompt, image, generationType, additionalNegativePrefix, initiator, prefixedPrompt, format) {
+async function sendMessage(prompt, image, generationType, additionalNegativePrefix, initiator, prefixedPrompt, format, references = null) {
     const context = getContext();
     const name = context.groupId ? systemUserName : context.name2;
     const template = extension_settings.sd.prompts[generationMode.MESSAGE] || '{{prompt}}';
@@ -5142,6 +5307,9 @@ async function sendMessage(prompt, image, generationType, additionalNegativePref
         negative: additionalNegativePrefix,
         source: MEDIA_SOURCE.GENERATED,
     };
+    if (references) {
+        mediaAttachment.references = references;
+    }
     /** @type {ChatMessage} */
     const message = {
         name: name,
@@ -5478,7 +5646,16 @@ async function generateMediaSwipe(mediaAttachment, message, onStart, onComplete,
         });
 
         onStart();
-        result.url = await sendGenerationRequest(generationType, prompt, refineArgs.negative, characterName, callback, initiators.swipe, abortController.signal);
+        // Another take on a picture shows the same people. A first picture of a message
+        // is about the scene, whoever the message names.
+        const savedReferences = mediaAttachment.references ?? null;
+        const references = mediaAttachment.url
+            ? (savedReferences && await canSendReferences() ? savedReferences : null)
+            : await finalizeReferences(await requestReferences(REFERENCE_SCOPE.SCENE), REFERENCE_SCOPE.SCENE, prompt);
+        result.url = await sendGenerationRequest(generationType, prompt, refineArgs.negative, characterName, callback, initiators.swipe, abortController.signal, references);
+        if (references ?? savedReferences) {
+            result.references = references ?? savedReferences;
+        }
         result.generation_type = generationType;
         result.title = prompt;
         result.negative = refineArgs.negative;
@@ -6070,6 +6247,10 @@ export async function init() {
 
     $('#sd_google_api').on('input', function () {
         extension_settings.sd.google_api = String($(this).val());
+        saveSettingsDebounced();
+    });
+    $('#sd_nanogpt_references').on('input', function () {
+        extension_settings.sd.nanogpt_references = $(this).prop('checked');
         saveSettingsDebounced();
     });
     $('#sd_google_enhance').on('input', function () {

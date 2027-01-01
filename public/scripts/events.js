@@ -26,6 +26,8 @@ export const event_types = {
     GENERATION_STOPPED: 'generation_stopped',
     GENERATION_ENDED: 'generation_ended',
     SD_PROMPT_PROCESSING: 'sd_prompt_processing',
+    /** Image generation asks who to show. Listeners add to `people`, `location` and `time` of the request. */
+    SD_REFERENCES_REQUESTED: 'sd_references_requested',
     EXTENSIONS_FIRST_LOAD: 'extensions_first_load',
     EXTENSION_SETTINGS_LOADED: 'extension_settings_loaded',
     SETTINGS_LOADED: 'settings_loaded',
